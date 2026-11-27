@@ -163,55 +163,6 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
   }
 
   /**
-   * Creates a snapshot from independently versioned resource collections.
-   *
-   * <p>Mix collections from {@link SnapshotResources#createWithContentHash(Iterable)} and the
-   * existing collection factories to adopt content versioning one resource type at a time.
-   *
-   * @param clusters the cluster collection
-   * @param endpoints the endpoint collection
-   * @param listeners the listener collection
-   * @param routes the route collection
-   * @param secrets the secret collection
-   * @return the snapshot
-   */
-  public static Snapshot create(
-      SnapshotResources<Cluster> clusters,
-      SnapshotResources<ClusterLoadAssignment> endpoints,
-      SnapshotResources<Listener> listeners,
-      SnapshotResources<RouteConfiguration> routes,
-      SnapshotResources<Secret> secrets) {
-
-    return create(clusters, endpoints, listeners, routes, secrets,
-        SnapshotResources.createWithContentHash(Collections.emptySet()));
-  }
-
-  /**
-   * Creates a snapshot from independently versioned resource collections.
-   *
-   * <p>Mix collections from {@link SnapshotResources#createWithContentHash(Iterable)} and the
-   * existing collection factories to adopt content versioning one resource type at a time.
-   *
-   * @param clusters the cluster collection
-   * @param endpoints the endpoint collection
-   * @param listeners the listener collection
-   * @param routes the route collection
-   * @param secrets the secret collection
-   * @param extensionConfigs the ECDS extension config collection
-   * @return the snapshot
-   */
-  public static Snapshot create(
-      SnapshotResources<Cluster> clusters,
-      SnapshotResources<ClusterLoadAssignment> endpoints,
-      SnapshotResources<Listener> listeners,
-      SnapshotResources<RouteConfiguration> routes,
-      SnapshotResources<Secret> secrets,
-      SnapshotResources<TypedExtensionConfig> extensionConfigs) {
-
-    return new AutoValue_Snapshot(clusters, endpoints, listeners, routes, secrets, extensionConfigs);
-  }
-
-  /**
    * Creates a snapshot with all individual and collection versions derived from content.
    *
    * <p>Both Delta and state-of-the-world xDS use content-based versions. See
@@ -258,7 +209,7 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
       Iterable<Secret> secrets,
       Iterable<TypedExtensionConfig> extensionConfigs) {
 
-    return create(
+    return new AutoValue_Snapshot(
         SnapshotResources.createWithContentHash(clusters),
         SnapshotResources.createWithContentHash(endpoints),
         SnapshotResources.createWithContentHash(listeners),

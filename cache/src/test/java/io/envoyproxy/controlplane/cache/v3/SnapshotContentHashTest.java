@@ -11,7 +11,6 @@ import io.envoyproxy.controlplane.cache.DeltaResponse;
 import io.envoyproxy.controlplane.cache.DeltaXdsRequest;
 import io.envoyproxy.controlplane.cache.Resources.ResourceType;
 import io.envoyproxy.controlplane.cache.Response;
-import io.envoyproxy.controlplane.cache.SnapshotResources;
 import io.envoyproxy.controlplane.cache.VersionedResource;
 import io.envoyproxy.controlplane.cache.XdsRequest;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
@@ -69,30 +68,6 @@ public class SnapshotContentHashTest {
         assertThat(updated.version(type)).isEqualTo(original.version(type));
       }
     }
-  }
-
-  @Test
-  public void preparedCollectionsAllowMigrationOneResourceTypeAtATime() {
-    SnapshotResources<Cluster> clusters = SnapshotResources.createWithContentHash(CLUSTERS);
-    SnapshotResources<ClusterLoadAssignment> endpoints = SnapshotResources.create(ENDPOINTS, "legacy-eds");
-    SnapshotResources<Listener> listeners = SnapshotResources.create(LISTENERS, "legacy-lds");
-    SnapshotResources<RouteConfiguration> routes = SnapshotResources.create(ROUTES, "legacy-rds");
-    SnapshotResources<Secret> secrets = SnapshotResources.create(SECRETS, "legacy-sds");
-    Snapshot withoutExtensions = Snapshot.create(clusters, endpoints, listeners, routes, secrets);
-    SnapshotResources<TypedExtensionConfig> extensions = SnapshotResources.create(EXTENSIONS, "legacy-ecds");
-    Snapshot withExtensions = Snapshot.create(clusters, endpoints, listeners, routes, secrets, extensions);
-    for (Snapshot result : ImmutableList.of(withoutExtensions, withExtensions)) {
-      assertThat(result.clusters()).isSameAs(clusters);
-      assertThat(result.endpoints()).isSameAs(endpoints);
-      assertThat(result.listeners()).isSameAs(listeners);
-      assertThat(result.routes()).isSameAs(routes);
-      assertThat(result.secrets()).isSameAs(secrets);
-      assertThat(result.endpoints().version()).isEqualTo("legacy-eds");
-      assertThat(result.endpoints().versionedResources().get("foo").version())
-          .isEqualTo(VersionedResource.create(ENDPOINTS.get(0)).version());
-    }
-    assertThat(withoutExtensions.extensionConfigs().resources()).isEmpty();
-    assertThat(withExtensions.extensionConfigs()).isSameAs(extensions);
   }
 
   @Test

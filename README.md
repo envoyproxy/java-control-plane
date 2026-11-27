@@ -46,17 +46,6 @@ collection version; changing the input collection's iteration order does not. Em
 also have a nonempty version. Each input iterable is consumed once, and resources are hashed once
 when the snapshot is built. The full-collection version is used for all subscriptions.
 
-To adopt content versioning one resource type at a time, prepare collections separately:
-
-```java
-Snapshot snapshot = Snapshot.create(
-    SnapshotResources.createWithContentHash(clusters),
-    SnapshotResources.create(endpoints, endpointsVersion),
-    SnapshotResources.create(listeners, listenersVersion),
-    SnapshotResources.create(routes, routesVersion),
-    SnapshotResources.create(secrets, secretsVersion));
-```
-
 The lower-level `VersionedResource.createWithContentHash(resource)` factory is also available.
 There is no shared version state or counter. Hashing preserves repeated-field order, field presence,
 and unknown fields; it does not normalize semantically equivalent configurations. Protobuf's
