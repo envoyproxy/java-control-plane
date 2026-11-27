@@ -1,7 +1,11 @@
 package io.envoyproxy.controlplane.cache;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.hash.Hasher;
+import com.google.common.hash.Hashing;
 import com.google.protobuf.Message;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collector;
@@ -44,6 +48,45 @@ public abstract class SnapshotResources<T extends Message> {
         resourcesMapBuilder.getVersionedResources(),
         resourcesMapBuilder.getResources(),
         versionResolver);
+  }
+
+  /**
+   * Creates a collection with content-based individual resource and collection versions.
+   *
+   * <p>Each resource is hashed once using {@link VersionedResource#createWithContentHash(Message)}.
+   * The collection version hashes the resulting name/version pairs in resource-name order, so
+   * additions, changes and removals change its version, but input iteration order does not.
+   * Empty collections have a nonempty version. Versions are scoped to a resource type; empty
+   * collections of different types can have the same version.
+   *
+   * <p>The same full-collection version is returned for every subscription. This factory does not
+   * change xDS subscription, deletion or dependency-warming semantics.
+   *
+   * @param resources the resources, which are consumed once and must have unique names
+   * @param <T> the type of resource
+   * @return the resources with content-based versions
+   */
+  public static <T extends Message> SnapshotResources<T> createWithContentHash(Iterable<T> resources) {
+    ResourceMapBuilder<T> builder = new ResourceMapBuilder<>();
+    for (T resource : resources) {
+      builder.put(VersionedResource.createWithContentHash(resource));
+    }
+    Map<String, VersionedResource<T>> versioned = builder.getVersionedResources();
+    Hasher hasher = Hashing.sha256().newHasher();
+    // Format v1: fixed domain prefix, little-endian entry count, then sorted name/version
+    // pairs. Each string is UTF-8 encoded and prefixed with its little-endian byte length.
+    hasher.putString("java-control-plane:collection:v1", StandardCharsets.UTF_8).putInt(versioned.size());
+    ImmutableSortedMap.copyOf(versioned).forEach((name, resource) -> {
+      hashString(hasher, name);
+      hashString(hasher, resource.version());
+    });
+    String version = hasher.hash().toString();
+    return new AutoValue_SnapshotResources<>(versioned, builder.getResources(), names -> version);
+  }
+
+  private static void hashString(Hasher hasher, String value) {
+    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+    hasher.putInt(bytes.length).putBytes(bytes);
   }
 
   private static <T extends Message> ResourceMapBuilder<T> createResourcesMap(

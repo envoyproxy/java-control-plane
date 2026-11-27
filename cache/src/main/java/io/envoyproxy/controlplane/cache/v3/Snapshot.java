@@ -163,6 +163,111 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
   }
 
   /**
+   * Creates a snapshot from independently versioned resource collections.
+   *
+   * <p>Mix collections from {@link SnapshotResources#createWithContentHash(Iterable)} and the
+   * existing collection factories to adopt content versioning one resource type at a time.
+   *
+   * @param clusters the cluster collection
+   * @param endpoints the endpoint collection
+   * @param listeners the listener collection
+   * @param routes the route collection
+   * @param secrets the secret collection
+   * @return the snapshot
+   */
+  public static Snapshot create(
+      SnapshotResources<Cluster> clusters,
+      SnapshotResources<ClusterLoadAssignment> endpoints,
+      SnapshotResources<Listener> listeners,
+      SnapshotResources<RouteConfiguration> routes,
+      SnapshotResources<Secret> secrets) {
+
+    return create(clusters, endpoints, listeners, routes, secrets,
+        SnapshotResources.createWithContentHash(Collections.emptySet()));
+  }
+
+  /**
+   * Creates a snapshot from independently versioned resource collections.
+   *
+   * <p>Mix collections from {@link SnapshotResources#createWithContentHash(Iterable)} and the
+   * existing collection factories to adopt content versioning one resource type at a time.
+   *
+   * @param clusters the cluster collection
+   * @param endpoints the endpoint collection
+   * @param listeners the listener collection
+   * @param routes the route collection
+   * @param secrets the secret collection
+   * @param extensionConfigs the ECDS extension config collection
+   * @return the snapshot
+   */
+  public static Snapshot create(
+      SnapshotResources<Cluster> clusters,
+      SnapshotResources<ClusterLoadAssignment> endpoints,
+      SnapshotResources<Listener> listeners,
+      SnapshotResources<RouteConfiguration> routes,
+      SnapshotResources<Secret> secrets,
+      SnapshotResources<TypedExtensionConfig> extensionConfigs) {
+
+    return new AutoValue_Snapshot(clusters, endpoints, listeners, routes, secrets, extensionConfigs);
+  }
+
+  /**
+   * Creates a snapshot with all individual and collection versions derived from content.
+   *
+   * <p>Both Delta and state-of-the-world xDS use content-based versions. See
+   * {@link SnapshotResources#createWithContentHash(Iterable)} for collection versioning and
+   * {@link VersionedResource#createWithContentHash(Message)} for serialization guarantees.
+   *
+   * @param clusters the cluster resources
+   * @param endpoints the endpoint resources
+   * @param listeners the listener resources
+   * @param routes the route resources
+   * @param secrets the secret resources
+   * @return the snapshot
+   */
+  public static Snapshot createWithContentHash(
+      Iterable<Cluster> clusters,
+      Iterable<ClusterLoadAssignment> endpoints,
+      Iterable<Listener> listeners,
+      Iterable<RouteConfiguration> routes,
+      Iterable<Secret> secrets) {
+
+    return createWithContentHash(clusters, endpoints, listeners, routes, secrets, Collections.emptySet());
+  }
+
+  /**
+   * Creates a snapshot with all individual and collection versions derived from content.
+   *
+   * <p>Both Delta and state-of-the-world xDS use content-based versions. See
+   * {@link SnapshotResources#createWithContentHash(Iterable)} for collection versioning and
+   * {@link VersionedResource#createWithContentHash(Message)} for serialization guarantees.
+   *
+   * @param clusters the cluster resources
+   * @param endpoints the endpoint resources
+   * @param listeners the listener resources
+   * @param routes the route resources
+   * @param secrets the secret resources
+   * @param extensionConfigs the ECDS extension config resources
+   * @return the snapshot
+   */
+  public static Snapshot createWithContentHash(
+      Iterable<Cluster> clusters,
+      Iterable<ClusterLoadAssignment> endpoints,
+      Iterable<Listener> listeners,
+      Iterable<RouteConfiguration> routes,
+      Iterable<Secret> secrets,
+      Iterable<TypedExtensionConfig> extensionConfigs) {
+
+    return create(
+        SnapshotResources.createWithContentHash(clusters),
+        SnapshotResources.createWithContentHash(endpoints),
+        SnapshotResources.createWithContentHash(listeners),
+        SnapshotResources.createWithContentHash(routes),
+        SnapshotResources.createWithContentHash(secrets),
+        SnapshotResources.createWithContentHash(extensionConfigs));
+  }
+
+  /**
    * Creates an empty snapshot with the given version.
    *
    * @param version the version of the snapshot resources

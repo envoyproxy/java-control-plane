@@ -28,6 +28,49 @@ mvn clean package
 More thorough usage examples are still TODO, but there is a basic test implementation in
 [TestMain](server/src/test/java/io/envoyproxy/controlplane/server/TestMain.java).
 
+### Content-based resource versions
+
+Content-based versioning is opt-in. The existing `create` factories keep their current behavior.
+To derive both individual resource versions (used by Delta xDS) and collection versions (used by
+state-of-the-world xDS and snapshot cache change detection) from content:
+
+```java
+Snapshot snapshot = Snapshot.createWithContentHash(
+    clusters, endpoints, listeners, routes, secrets);
+```
+
+An overload also accepts ECDS extension configs. Each resource is deterministically serialized and
+hashed with SHA-256. The collection version hashes the resource names and individual versions in
+name order using length-prefixed UTF-8 strings. Additions, modifications, and removals change the
+collection version; changing the input collection's iteration order does not. Empty collections
+also have a nonempty version. Each input iterable is consumed once, and resources are hashed once
+when the snapshot is built. The full-collection version is used for all subscriptions.
+
+To adopt content versioning one resource type at a time, prepare collections separately:
+
+```java
+Snapshot snapshot = Snapshot.create(
+    SnapshotResources.createWithContentHash(clusters),
+    SnapshotResources.create(endpoints, endpointsVersion),
+    SnapshotResources.create(listeners, listenersVersion),
+    SnapshotResources.create(routes, routesVersion),
+    SnapshotResources.create(secrets, secretsVersion));
+```
+
+The lower-level `VersionedResource.createWithContentHash(resource)` factory is also available.
+There is no shared version state or counter. Hashing preserves repeated-field order, field presence,
+and unknown fields; it does not normalize semantically equivalent configurations. Protobuf's
+deterministic serialization is repeatable across processes using the same implementation, but is
+not canonical across arbitrary protobuf runtime or schema changes. Embedded `Any` payloads are
+already serialized bytes: pack them deterministically before hashing when stable payload encoding
+is required, including any nested `Any` payloads.
+
+Adopting this strategy changes existing versions and can cause a one-time resend. Rolling back can
+also cause a resend. Independently generated snapshots need identical resource content and stable
+construction of ordered fields to produce the same versions. Hashing adds serialization and
+SHA-256 work when building snapshots; measure that cost for large or frequently rebuilt resources.
+The cache's existing subscription, removal, and dependency-warming behavior is unchanged.
+
 ### Envoy API
 There is automation built into this repo to keep the Envoy API (i.e. protobuf files)
 up to date with the latest available Envoy release.
