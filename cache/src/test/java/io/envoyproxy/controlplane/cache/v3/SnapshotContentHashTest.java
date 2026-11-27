@@ -5,6 +5,7 @@ import static io.envoyproxy.controlplane.cache.Resources.V3.ENDPOINT_TYPE_URL;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.protobuf.Duration;
 import com.google.protobuf.UInt32Value;
 import io.envoyproxy.controlplane.cache.DeltaResponse;
@@ -40,14 +41,14 @@ public class SnapshotContentHashTest {
 
   @Test
   public void derivesAllVersionsFromContent() {
-    Snapshot first = snapshot(CLUSTERS, ENDPOINTS);
-    Snapshot second = Snapshot.createWithContentHash(CLUSTERS, ENDPOINTS, LISTENERS, ROUTES, SECRETS, EXTENSIONS);
-    for (ResourceType type : ResourceType.values()) {
+    final Snapshot first = snapshot(CLUSTERS, ENDPOINTS);
+    final Snapshot second = Snapshot.createWithContentHash(CLUSTERS, ENDPOINTS, LISTENERS, ROUTES, SECRETS, EXTENSIONS);
+    for (final ResourceType type : ResourceType.values()) {
       if (type != ResourceType.EXTENSION_CONFIG) {
         assertThat(first.version(type)).isEqualTo(second.version(type));
       }
       assertThat(second.version(type)).matches("[0-9a-f]{64}");
-      for (VersionedResource<?> actual : second.versionedResources(type).values()) {
+      for (final VersionedResource<?> actual : second.versionedResources(type).values()) {
         assertThat(actual.version()).isEqualTo(
             VersionedResource.createWithContentHash(actual.resource()).version());
       }
@@ -58,10 +59,10 @@ public class SnapshotContentHashTest {
 
   @Test
   public void changesOnlyVersionTheAffectedResourceType() {
-    Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
-    Cluster changed = CLUSTERS.get(0).toBuilder().setConnectTimeout(Duration.newBuilder().setSeconds(5)).build();
-    Snapshot updated = snapshot(ImmutableList.of(changed), ENDPOINTS);
-    for (ResourceType type : ResourceType.values()) {
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final Cluster changed = CLUSTERS.get(0).toBuilder().setConnectTimeout(Duration.newBuilder().setSeconds(5)).build();
+    final Snapshot updated = snapshot(ImmutableList.of(changed), ENDPOINTS);
+    for (final ResourceType type : ResourceType.values()) {
       if (type == ResourceType.CLUSTER) {
         assertThat(updated.version(type)).isNotEqualTo(original.version(type));
       } else {
@@ -71,51 +72,66 @@ public class SnapshotContentHashTest {
   }
 
   @Test
-  public void deltaReconnectSuppressesUnchangedResourcesAndDeliversChanges() {
-    Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
-    String retainedVersion = original.clusters().versionedResources().get("foo").version();
-    SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+  public void deltaReconnectSuppressesUnchangedResources() {
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final String retainedVersion = original.clusters().versionedResources().get("foo").version();
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
     cache.setSnapshot("group", snapshot(CLUSTERS, ENDPOINTS));
-    DeltaXdsRequest request = DeltaXdsRequest.create(DeltaDiscoveryRequest.newBuilder()
-        .setNode(Node.newBuilder().setId("test"))
-        .setTypeUrl(CLUSTER_TYPE_URL).putInitialResourceVersions("foo", retainedVersion).build());
-    List<DeltaResponse> responses = new ArrayList<>();
-    cache.createDeltaWatch(request, "", Collections.singletonMap("foo", retainedVersion),
+    final List<DeltaResponse> responses = new ArrayList<>();
+    cache.createDeltaWatch(clusterRequest(retainedVersion), "", Collections.singletonMap("foo", retainedVersion),
         Collections.emptySet(), true, responses::add, false);
     cache.setSnapshot("group", snapshot(CLUSTERS, ENDPOINTS));
     assertThat(responses).isEmpty();
+  }
 
-    Cluster changed = CLUSTERS.get(0).toBuilder().setType(Cluster.DiscoveryType.EDS).build();
-    Snapshot updated = snapshot(ImmutableList.of(changed), ENDPOINTS);
-    cache.setSnapshot("group", updated);
-    assertThat(responses).hasSize(1);
-    assertThat(responses.get(0).resources().get("foo").resource()).isEqualTo(changed);
-
-    String changedVersion = responses.get(0).resources().get("foo").version();
-    responses.clear();
-    cache.createDeltaWatch(request, updated.clusters().version(), Collections.singletonMap("foo", changedVersion),
+  @Test
+  public void deltaSendsOnlyChangedResource() {
+    final Cluster bar = Cluster.newBuilder().setName("bar").build();
+    final Snapshot original = snapshot(ImmutableList.of(CLUSTERS.get(0), bar), ENDPOINTS);
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    cache.setSnapshot("group", original);
+    final ImmutableMap<String, String> retained = ImmutableMap.of(
+        "foo", original.clusters().versionedResources().get("foo").version(),
+        "bar", original.clusters().versionedResources().get("bar").version());
+    final List<DeltaResponse> responses = new ArrayList<>();
+    cache.createDeltaWatch(clusterRequest(retained.get("foo")), original.clusters().version(), retained,
         Collections.emptySet(), true, responses::add, false);
+    final Cluster changed = CLUSTERS.get(0).toBuilder().setType(Cluster.DiscoveryType.EDS).build();
+    cache.setSnapshot("group", snapshot(ImmutableList.of(changed, bar), ENDPOINTS));
+    assertThat(responses).hasSize(1);
+    assertThat(responses.get(0).resources()).containsOnlyKeys("foo");
+    assertThat(responses.get(0).resources().get("foo").resource()).isEqualTo(changed);
+    assertThat(responses.get(0).removedResources()).isEmpty();
+  }
+
+  @Test
+  public void deltaReportsRemovedResource() {
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final String retainedVersion = original.clusters().versionedResources().get("foo").version();
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    cache.setSnapshot("group", original);
+    final List<DeltaResponse> responses = new ArrayList<>();
+    cache.createDeltaWatch(clusterRequest(retainedVersion), original.clusters().version(),
+        Collections.singletonMap("foo", retainedVersion), Collections.emptySet(), true, responses::add, false);
     cache.setSnapshot("group", snapshot(ImmutableList.of(), ENDPOINTS));
     assertThat(responses).hasSize(1);
+    assertThat(responses.get(0).resources()).isEmpty();
     assertThat(responses.get(0).removedResources()).containsExactly("foo");
   }
 
   @Test
   public void sotwEdsSuppressesUnchangedSnapshotAndDeliversChanges() {
-    Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
-    SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
     cache.setSnapshot("group", original);
-    XdsRequest request = XdsRequest.create(DiscoveryRequest.newBuilder()
-        .setNode(Node.newBuilder().setId("test"))
-        .setTypeUrl(ENDPOINT_TYPE_URL).addResourceNames("foo")
-        .setVersionInfo(original.endpoints().version()).build());
-    List<Response> responses = new ArrayList<>();
+    final XdsRequest request = endpointRequest(original);
+    final List<Response> responses = new ArrayList<>();
     cache.createWatch(true, request, Collections.singleton("foo"), responses::add);
     cache.setSnapshot("group", snapshot(CLUSTERS, ENDPOINTS));
     assertThat(responses).isEmpty();
-    ClusterLoadAssignment changed = ENDPOINTS.get(0).toBuilder()
+    final ClusterLoadAssignment changed = ENDPOINTS.get(0).toBuilder()
         .setPolicy(ClusterLoadAssignment.Policy.newBuilder().setOverprovisioningFactor(UInt32Value.of(150))).build();
-    Snapshot updated = snapshot(CLUSTERS, ImmutableList.of(changed));
+    final Snapshot updated = snapshot(CLUSTERS, ImmutableList.of(changed));
     cache.setSnapshot("group", updated);
     assertThat(responses).hasSize(1);
     assertThat(responses.get(0).version()).isEqualTo(updated.endpoints().version());
@@ -124,15 +140,15 @@ public class SnapshotContentHashTest {
 
   @Test
   public void sotwClusterRemovalDeliversEmptySnapshot() {
-    Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
-    SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
     cache.setSnapshot("group", original);
-    XdsRequest request = XdsRequest.create(DiscoveryRequest.newBuilder()
+    final XdsRequest request = XdsRequest.create(DiscoveryRequest.newBuilder()
         .setNode(Node.newBuilder().setId("test")).setTypeUrl(CLUSTER_TYPE_URL)
         .setVersionInfo(original.clusters().version()).build());
-    List<Response> responses = new ArrayList<>();
+    final List<Response> responses = new ArrayList<>();
     cache.createWatch(false, request, Collections.emptySet(), responses::add);
-    Snapshot removed = snapshot(ImmutableList.of(), ENDPOINTS);
+    final Snapshot removed = snapshot(ImmutableList.of(), ENDPOINTS);
     cache.setSnapshot("group", removed);
     assertThat(responses).hasSize(1);
     assertThat(responses.get(0).resources()).isEmpty();
@@ -140,30 +156,55 @@ public class SnapshotContentHashTest {
   }
 
   @Test
-  public void unchangedVersionsStillAllowSubscriptionsAndEdsWarming() {
-    Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
-    SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+  public void deltaSubscriptionWorksWithUnchangedCollectionVersion() {
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
     cache.setSnapshot("group", original);
-    List<DeltaResponse> delta = new ArrayList<>();
-    DeltaXdsRequest deltaRequest = DeltaXdsRequest.create(DeltaDiscoveryRequest.newBuilder()
+    final List<DeltaResponse> responses = new ArrayList<>();
+    final DeltaXdsRequest request = DeltaXdsRequest.create(DeltaDiscoveryRequest.newBuilder()
         .setNode(Node.newBuilder().setId("test")).setTypeUrl(CLUSTER_TYPE_URL)
         .addResourceNamesSubscribe("foo").build());
-    cache.createDeltaWatch(deltaRequest, original.clusters().version(), Collections.emptyMap(),
-        Collections.singleton("foo"), false, delta::add, false);
-    assertThat(delta).hasSize(1);
-
-    XdsRequest edsRequest = XdsRequest.create(DiscoveryRequest.newBuilder()
-        .setNode(Node.newBuilder().setId("test")).setTypeUrl(ENDPOINT_TYPE_URL)
-        .addResourceNames("foo").setVersionInfo(original.endpoints().version()).build());
-    List<Response> sotw = new ArrayList<>();
-    cache.createWatch(true, edsRequest, Collections.emptySet(), sotw::add);
-    assertThat(sotw).hasSize(1);
-    sotw.clear();
-    cache.createWatch(true, edsRequest, Collections.singleton("foo"), sotw::add, true, false);
-    assertThat(sotw).hasSize(1);
+    cache.createDeltaWatch(request, original.clusters().version(), Collections.emptyMap(),
+        Collections.singleton("foo"), false, responses::add, false);
+    assertThat(responses).hasSize(1);
+    assertThat(responses.get(0).resources()).containsOnlyKeys("foo");
   }
 
-  private static Snapshot snapshot(List<Cluster> clusters, List<ClusterLoadAssignment> endpoints) {
+  @Test
+  public void sotwSubscriptionWorksWithUnchangedCollectionVersion() {
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    cache.setSnapshot("group", original);
+    final List<Response> responses = new ArrayList<>();
+    cache.createWatch(true, endpointRequest(original), Collections.emptySet(), responses::add);
+    assertThat(responses).hasSize(1);
+    assertThat(responses.get(0).resources().toArray()).containsExactly(ENDPOINTS.get(0));
+  }
+
+  @Test
+  public void sotwEdsWarmingWorksWithUnchangedCollectionVersion() {
+    final Snapshot original = snapshot(CLUSTERS, ENDPOINTS);
+    final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    cache.setSnapshot("group", original);
+    final List<Response> responses = new ArrayList<>();
+    cache.createWatch(true, endpointRequest(original), Collections.singleton("foo"), responses::add, true, false);
+    assertThat(responses).hasSize(1);
+    assertThat(responses.get(0).resources().toArray()).containsExactly(ENDPOINTS.get(0));
+  }
+
+  private static DeltaXdsRequest clusterRequest(final String retainedVersion) {
+    return DeltaXdsRequest.create(DeltaDiscoveryRequest.newBuilder()
+        .setNode(Node.newBuilder().setId("test")).setTypeUrl(CLUSTER_TYPE_URL)
+        .putInitialResourceVersions("foo", retainedVersion).build());
+  }
+
+  private static XdsRequest endpointRequest(final Snapshot snapshot) {
+    return XdsRequest.create(DiscoveryRequest.newBuilder()
+        .setNode(Node.newBuilder().setId("test")).setTypeUrl(ENDPOINT_TYPE_URL)
+        .addResourceNames("foo").setVersionInfo(snapshot.endpoints().version()).build());
+  }
+
+  private static Snapshot snapshot(final List<Cluster> clusters, final List<ClusterLoadAssignment> endpoints) {
     return Snapshot.createWithContentHash(clusters, endpoints, LISTENERS, ROUTES, SECRETS);
   }
 }

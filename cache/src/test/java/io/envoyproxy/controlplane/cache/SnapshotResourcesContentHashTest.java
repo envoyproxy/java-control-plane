@@ -15,8 +15,8 @@ public class SnapshotResourcesContentHashTest {
 
   @Test
   public void iterationOrderDoesNotAffectVersion() {
-    SnapshotResources<Cluster> first = SnapshotResources.createWithContentHash(ImmutableList.of(FOO, BAR));
-    SnapshotResources<Cluster> second = SnapshotResources.createWithContentHash(ImmutableList.of(BAR, FOO));
+    final SnapshotResources<Cluster> first = SnapshotResources.createWithContentHash(ImmutableList.of(FOO, BAR));
+    final SnapshotResources<Cluster> second = SnapshotResources.createWithContentHash(ImmutableList.of(BAR, FOO));
     assertThat(first.version()).isEqualTo(second.version());
     assertThat(first.versionedResources()).isEqualTo(second.versionedResources());
     assertThat(first.resources()).containsEntry("foo", FOO).containsEntry("bar", BAR);
@@ -26,10 +26,10 @@ public class SnapshotResourcesContentHashTest {
 
   @Test
   public void additionsChangesAndRemovalsChangeVersion() {
-    String original = SnapshotResources.createWithContentHash(ImmutableList.of(FOO)).version();
+    final String original = SnapshotResources.createWithContentHash(ImmutableList.of(FOO)).version();
     assertThat(SnapshotResources.createWithContentHash(ImmutableList.of(FOO, BAR)).version())
         .isNotEqualTo(original);
-    Cluster changed = FOO.toBuilder().setType(Cluster.DiscoveryType.EDS).build();
+    final Cluster changed = FOO.toBuilder().setType(Cluster.DiscoveryType.EDS).build();
     assertThat(SnapshotResources.createWithContentHash(ImmutableList.of(changed)).version())
         .isNotEqualTo(original);
     assertThat(SnapshotResources.createWithContentHash(Collections.<Cluster>emptyList()).version())
@@ -38,12 +38,12 @@ public class SnapshotResourcesContentHashTest {
 
   @Test
   public void consumesInputOnlyOnce() {
-    AtomicInteger iterations = new AtomicInteger();
-    Iterable<Cluster> input = () -> {
+    final AtomicInteger iterations = new AtomicInteger();
+    final Iterable<Cluster> input = () -> {
       assertThat(iterations.incrementAndGet()).isEqualTo(1);
       return ImmutableList.of(FOO, BAR).iterator();
     };
-    SnapshotResources<Cluster> result = SnapshotResources.createWithContentHash(input);
+    final SnapshotResources<Cluster> result = SnapshotResources.createWithContentHash(input);
     result.version();
     result.version(ImmutableList.of("foo"));
     assertThat(result.resources()).hasSize(2);
@@ -60,7 +60,7 @@ public class SnapshotResourcesContentHashTest {
   public void collectionEncodingHasKnownDigestsIncludingEmptyCollection() {
     assertThat(SnapshotResources.createWithContentHash(ImmutableList.of(FOO)).version())
         .isEqualTo("978462041baccdbf7cd293befd626f14c9ccea42dee5c4063b05bbcdc3ac4fd1");
-    SnapshotResources<Cluster> empty = SnapshotResources.createWithContentHash(Collections.emptyList());
+    final SnapshotResources<Cluster> empty = SnapshotResources.createWithContentHash(Collections.emptyList());
     assertThat(empty.resources()).isEmpty();
     assertThat(empty.version()).isEqualTo("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   }
