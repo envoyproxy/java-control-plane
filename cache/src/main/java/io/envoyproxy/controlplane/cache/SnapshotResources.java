@@ -77,19 +77,17 @@ public abstract class SnapshotResources<T extends Message> {
     final Hasher hasher = Hashing.sha256().newHasher();
     // Sort by name so input iteration order does not affect the collection version.
     ImmutableSortedMap.copyOf(resourcesByName).forEach((name, resource) -> {
-      hashString(hasher, name);
-      hashString(hasher, resource.version());
+      // Prefix each string's UTF-8 byte length to keep successive strings unambiguous.
+      final byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+      hasher.putInt(nameBytes.length).putBytes(nameBytes);
+
+      final byte[] versionBytes = resource.version().getBytes(StandardCharsets.UTF_8);
+      hasher.putInt(versionBytes.length).putBytes(versionBytes);
     });
 
     // Keep the resource maps and use the full-collection version for every subscription.
     final String version = hasher.hash().toString();
     return new AutoValue_SnapshotResources<>(resourcesByName, builder.getResources(), ignoredResourceNames -> version);
-  }
-
-  private static void hashString(final Hasher hasher, final String value) {
-    // Prefix the UTF-8 byte length to keep successive strings unambiguous.
-    final byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-    hasher.putInt(bytes.length).putBytes(bytes);
   }
 
   private static <T extends Message> ResourceMapBuilder<T> createResourcesMap(
