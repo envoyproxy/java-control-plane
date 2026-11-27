@@ -53,16 +53,18 @@ public abstract class VersionedResource<T extends Message> {
    * @param <T> the type of resource
    * @return the resource with a content-based version
    */
-  public static <T extends Message> VersionedResource<T> createWithContentHash(T resource) {
-    byte[] bytes = new byte[resource.getSerializedSize()];
-    CodedOutputStream output = CodedOutputStream.newInstance(bytes);
+  public static <T extends Message> VersionedResource<T> createWithContentHash(final T resource) {
+    // Serialize deterministically, including a stable ordering for protobuf map entries.
+    final byte[] bytes = new byte[resource.getSerializedSize()];
+    final CodedOutputStream output = CodedOutputStream.newInstance(bytes);
     output.useDeterministicSerialization();
     try {
       resource.writeTo(output);
       output.checkNoSpaceLeft();
-    } catch (IOException e) {
+    } catch (final IOException e) {
       throw new IllegalStateException("Failed to serialize resource for versioning", e);
     }
+    // Derive the version from encoded content rather than the object's Java hashCode().
     return create(resource, Hashing.sha256().hashBytes(bytes).toString());
   }
 

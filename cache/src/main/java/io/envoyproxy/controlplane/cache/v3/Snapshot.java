@@ -177,11 +177,11 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
    * @return the snapshot
    */
   public static Snapshot createWithContentHash(
-      Iterable<Cluster> clusters,
-      Iterable<ClusterLoadAssignment> endpoints,
-      Iterable<Listener> listeners,
-      Iterable<RouteConfiguration> routes,
-      Iterable<Secret> secrets) {
+      final Iterable<Cluster> clusters,
+      final Iterable<ClusterLoadAssignment> endpoints,
+      final Iterable<Listener> listeners,
+      final Iterable<RouteConfiguration> routes,
+      final Iterable<Secret> secrets) {
 
     return createWithContentHash(clusters, endpoints, listeners, routes, secrets, Collections.emptySet());
   }
@@ -202,12 +202,12 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
    * @return the snapshot
    */
   public static Snapshot createWithContentHash(
-      Iterable<Cluster> clusters,
-      Iterable<ClusterLoadAssignment> endpoints,
-      Iterable<Listener> listeners,
-      Iterable<RouteConfiguration> routes,
-      Iterable<Secret> secrets,
-      Iterable<TypedExtensionConfig> extensionConfigs) {
+      final Iterable<Cluster> clusters,
+      final Iterable<ClusterLoadAssignment> endpoints,
+      final Iterable<Listener> listeners,
+      final Iterable<RouteConfiguration> routes,
+      final Iterable<Secret> secrets,
+      final Iterable<TypedExtensionConfig> extensionConfigs) {
 
     return new AutoValue_Snapshot(
         SnapshotResources.createWithContentHash(clusters),

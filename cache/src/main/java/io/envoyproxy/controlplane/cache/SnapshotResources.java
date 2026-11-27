@@ -66,26 +66,34 @@ public abstract class SnapshotResources<T extends Message> {
    * @param <T> the type of resource
    * @return the resources with content-based versions
    */
-  public static <T extends Message> SnapshotResources<T> createWithContentHash(Iterable<T> resources) {
-    ResourceMapBuilder<T> builder = new ResourceMapBuilder<>();
-    for (T resource : resources) {
+  public static <T extends Message> SnapshotResources<T> createWithContentHash(final Iterable<T> resources) {
+    // Compute each individual version and index the resources by their xDS names.
+    final ResourceMapBuilder<T> builder = new ResourceMapBuilder<>();
+    for (final T resource : resources) {
       builder.put(VersionedResource.createWithContentHash(resource));
     }
-    Map<String, VersionedResource<T>> versioned = builder.getVersionedResources();
-    Hasher hasher = Hashing.sha256().newHasher();
+    final Map<String, VersionedResource<T>> resourcesByName = builder.getVersionedResources();
+
+    // Identify the collection hash format and include the number of resources.
+    final Hasher hasher = Hashing.sha256().newHasher();
     // Format v1: fixed domain prefix, little-endian entry count, then sorted name/version
     // pairs. Each string is UTF-8 encoded and prefixed with its little-endian byte length.
-    hasher.putString("java-control-plane:collection:v1", StandardCharsets.UTF_8).putInt(versioned.size());
-    ImmutableSortedMap.copyOf(versioned).forEach((name, resource) -> {
+    hasher.putString("java-control-plane:collection:v1", StandardCharsets.UTF_8).putInt(resourcesByName.size());
+
+    // Sort by name so input iteration order does not affect the collection version.
+    ImmutableSortedMap.copyOf(resourcesByName).forEach((name, resource) -> {
       hashString(hasher, name);
       hashString(hasher, resource.version());
     });
-    String version = hasher.hash().toString();
-    return new AutoValue_SnapshotResources<>(versioned, builder.getResources(), names -> version);
+
+    // Keep the resource maps and use the full-collection version for every subscription.
+    final String version = hasher.hash().toString();
+    return new AutoValue_SnapshotResources<>(resourcesByName, builder.getResources(), ignoredResourceNames -> version);
   }
 
-  private static void hashString(Hasher hasher, String value) {
-    byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+  private static void hashString(final Hasher hasher, final String value) {
+    // Prefix the UTF-8 byte length to keep successive strings unambiguous.
+    final byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
     hasher.putInt(bytes.length).putBytes(bytes);
   }
 
