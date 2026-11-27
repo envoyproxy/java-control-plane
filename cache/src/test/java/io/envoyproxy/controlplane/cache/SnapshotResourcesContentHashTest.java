@@ -59,9 +59,9 @@ public class SnapshotResourcesContentHashTest {
   @Test
   public void collectionEncodingHasKnownDigestsIncludingEmptyCollection() {
     assertThat(SnapshotResources.createWithContentHash(ImmutableList.of(FOO)).version())
-        .isEqualTo("3fdf328deb3d294d019a3d415154726d51b549513a0610c61009f0cacccb39e5");
+        .isEqualTo("978462041baccdbf7cd293befd626f14c9ccea42dee5c4063b05bbcdc3ac4fd1");
     SnapshotResources<Cluster> empty = SnapshotResources.createWithContentHash(Collections.emptyList());
     assertThat(empty.resources()).isEmpty();
-    assertThat(empty.version()).isEqualTo("282f9c8e882ba567aacf078596f96b4fb1702481e6f9c490b9d1530392d55279");
+    assertThat(empty.version()).isEqualTo("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   }
 }

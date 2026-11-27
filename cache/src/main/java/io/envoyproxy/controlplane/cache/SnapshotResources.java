@@ -74,12 +74,7 @@ public abstract class SnapshotResources<T extends Message> {
     }
     final Map<String, VersionedResource<T>> resourcesByName = builder.getVersionedResources();
 
-    // Identify the collection hash format and include the number of resources.
     final Hasher hasher = Hashing.sha256().newHasher();
-    // Format v1: fixed domain prefix, little-endian entry count, then sorted name/version
-    // pairs. Each string is UTF-8 encoded and prefixed with its little-endian byte length.
-    hasher.putString("java-control-plane:collection:v1", StandardCharsets.UTF_8).putInt(resourcesByName.size());
-
     // Sort by name so input iteration order does not affect the collection version.
     ImmutableSortedMap.copyOf(resourcesByName).forEach((name, resource) -> {
       hashString(hasher, name);
