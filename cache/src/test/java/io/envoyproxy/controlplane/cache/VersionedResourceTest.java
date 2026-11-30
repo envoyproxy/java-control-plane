@@ -34,6 +34,16 @@ public class VersionedResourceTest {
   }
 
   @Test
+  public void contentHashMatchesSerializedBytesAcrossBufferBoundaries() {
+    for (final int size : new int[] {0, 4095, 4096, 4097, 16384}) {
+      final Any resource = Any.newBuilder().setValue(ByteString.copyFrom(new byte[size])).build();
+      assertThat(VersionedResource.createWithContentHash(resource).version())
+          .as("payload size %s", size)
+          .isEqualTo(Hashing.sha256().hashBytes(resource.toByteArray()).toString());
+    }
+  }
+
+  @Test
   public void contentHashIgnoresMapInsertionOrder() {
     assertThat(VersionedResource.createWithContentHash(map("a", "b")).version())
         .isEqualTo(VersionedResource.createWithContentHash(map("b", "a")).version());

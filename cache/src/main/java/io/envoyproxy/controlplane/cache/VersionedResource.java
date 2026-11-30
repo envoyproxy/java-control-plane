@@ -1,6 +1,8 @@
 package io.envoyproxy.controlplane.cache;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.hash.Funnels;
+import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Message;
@@ -54,18 +56,19 @@ public abstract class VersionedResource<T extends Message> {
    * @return the resource with a content-based version
    */
   public static <T extends Message> VersionedResource<T> createWithContentHash(final T resource) {
-    // Serialize deterministically, including a stable ordering for protobuf map entries.
-    final byte[] bytes = new byte[resource.getSerializedSize()];
-    final CodedOutputStream output = CodedOutputStream.newInstance(bytes);
+    // Stream deterministic serialization into the hash without allocating the full encoded resource.
+    final Hasher hasher = Hashing.sha256().newHasher();
+    final CodedOutputStream output =
+        CodedOutputStream.newInstance(Funnels.asOutputStream(hasher));
     output.useDeterministicSerialization();
     try {
       resource.writeTo(output);
-      output.checkNoSpaceLeft();
+      output.flush();
     } catch (final IOException e) {
       throw new IllegalStateException("Failed to serialize resource for versioning", e);
     }
     // Derive the version from encoded content rather than the object's Java hashCode().
-    return create(resource, Hashing.sha256().hashBytes(bytes).toString());
+    return create(resource, hasher.hash().toString());
   }
 
   private static <T extends Message> String resourceHashCode(T resource) {
