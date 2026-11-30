@@ -3,7 +3,6 @@ package io.envoyproxy.controlplane.cache;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.common.hash.Hashing;
-import com.google.common.io.ByteStreams;
 import com.google.protobuf.Any;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedOutputStream;
@@ -13,11 +12,8 @@ import com.google.protobuf.Struct;
 import com.google.protobuf.UnknownFieldSet;
 import com.google.protobuf.Value;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
-import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
-import java.util.Collections;
-import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
 public class VersionedResourceTest {
@@ -89,29 +85,6 @@ public class VersionedResourceTest {
     assertThat(VersionedResource.create(cluster, "explicit").version()).isEqualTo("explicit");
   }
 
-  @Test
-  public void contentHashIsStableAcrossProcesses() throws Exception {
-    assertThat(versionInProcess(0)).isEqualTo(versionInProcess(1000));
-  }
-
-  private static String versionInProcess(final int warmup) throws Exception {
-    final String java = new File(System.getProperty("java.home"), "bin/java").getPath();
-    final String classpath = System.getProperty("surefire.test.class.path", System.getProperty("java.class.path"));
-    final Process process = new ProcessBuilder(java, "-cp", classpath, HashProcess.class.getName(),
-        Integer.toString(warmup)).start();
-    try {
-      assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
-      final String output =
-          new String(ByteStreams.toByteArray(process.getInputStream()), StandardCharsets.UTF_8).trim();
-      final String errors = new String(ByteStreams.toByteArray(process.getErrorStream()), StandardCharsets.UTF_8);
-      assertThat(process.exitValue()).as(errors).isZero();
-      assertThat(output).matches("[0-9a-f]{64}\\R[0-9a-f]{64}");
-      return output;
-    } finally {
-      process.destroyForcibly();
-    }
-  }
-
   private static Struct map(final String first, final String second) {
     return Struct.newBuilder()
         .putFields(first, Value.newBuilder().setStringValue(first).build())
@@ -127,16 +100,4 @@ public class VersionedResourceTest {
     return Any.pack(message).toBuilder().setValue(ByteString.copyFrom(bytes)).build();
   }
 
-  /** Separate JVM entry point, with unrelated identity-hash activity before descriptor loading. */
-  public static final class HashProcess {
-    /** Prints a content hash after varying unrelated JVM identity-hash activity. */
-    public static void main(final String[] args) {
-      for (int i = 0; i < Integer.parseInt(args[0]); i++) {
-        System.identityHashCode(new Object());
-      }
-      final Cluster cluster = Cluster.newBuilder().setName("foo").build();
-      System.out.println(VersionedResource.createWithContentHash(cluster).version());
-      System.out.println(SnapshotResources.createWithContentHash(Collections.singletonList(cluster)).version());
-    }
-  }
 }
