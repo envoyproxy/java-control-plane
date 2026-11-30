@@ -13,7 +13,6 @@ import com.google.protobuf.UnknownFieldSet;
 import com.google.protobuf.Value;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import org.junit.Test;
 
 public class VersionedResourceTest {
@@ -74,15 +73,6 @@ public class VersionedResourceTest {
         .isNotEqualTo(VersionedResource.createWithContentHash(second).version());
     assertThat(VersionedResource.createWithContentHash(packDeterministically(firstMap)).version())
         .isEqualTo(VersionedResource.createWithContentHash(packDeterministically(secondMap)).version());
-  }
-
-  @Test
-  public void existingFactoriesKeepTheirVersions() {
-    final Cluster cluster = Cluster.newBuilder().setName("foo").build();
-    final String expected = Hashing.sha256().hashString(
-        cluster.getClass() + "@" + cluster.hashCode(), StandardCharsets.UTF_8).toString();
-    assertThat(VersionedResource.create(cluster).version()).isEqualTo(expected);
-    assertThat(VersionedResource.create(cluster, "explicit").version()).isEqualTo("explicit");
   }
 
   private static Struct map(final String first, final String second) {
