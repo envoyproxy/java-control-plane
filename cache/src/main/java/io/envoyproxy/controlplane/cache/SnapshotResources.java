@@ -67,27 +67,26 @@ public abstract class SnapshotResources<T extends Message> {
    * @return the resources with content-based versions
    */
   public static <T extends Message> SnapshotResources<T> createWithContentHash(final Iterable<T> resources) {
-    // Compute each individual version and index the resources by their xDS names.
-    final ResourceMapBuilder<T> builder = new ResourceMapBuilder<>();
+    final ResourceMapBuilder<T> resourceMapBuilder = new ResourceMapBuilder<>();
     for (final T resource : resources) {
-      builder.put(VersionedResource.createWithContentHash(resource));
+      resourceMapBuilder.put(VersionedResource.createWithContentHash(resource));
     }
-    final Map<String, VersionedResource<T>> resourcesByName = builder.getVersionedResources();
+    final Map<String, VersionedResource<T>> versionedResourcesByName =
+        resourceMapBuilder.getVersionedResources();
 
     final Hasher hasher = Hashing.sha256().newHasher();
-    // Sort by name so input iteration order does not affect the collection version.
-    ImmutableSortedMap.copyOf(resourcesByName).forEach((name, resource) -> {
-      // Prefix each string's UTF-8 byte length to keep successive strings unambiguous.
+    ImmutableSortedMap.copyOf(versionedResourcesByName).forEach((name, versionedResource) -> {
       final byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
       hasher.putInt(nameBytes.length).putBytes(nameBytes);
-
-      final byte[] versionBytes = resource.version().getBytes(StandardCharsets.UTF_8);
+      final byte[] versionBytes = versionedResource.version().getBytes(StandardCharsets.UTF_8);
       hasher.putInt(versionBytes.length).putBytes(versionBytes);
     });
 
-    // Keep the resource maps and use the full-collection version for every subscription.
-    final String version = hasher.hash().toString();
-    return new AutoValue_SnapshotResources<>(resourcesByName, builder.getResources(), ignoredResourceNames -> version);
+    final String collectionVersion = hasher.hash().toString();
+    return new AutoValue_SnapshotResources<>(
+        versionedResourcesByName,
+        resourceMapBuilder.getResources(),
+        ignoredResourceNames -> collectionVersion);
   }
 
   private static <T extends Message> ResourceMapBuilder<T> createResourcesMap(

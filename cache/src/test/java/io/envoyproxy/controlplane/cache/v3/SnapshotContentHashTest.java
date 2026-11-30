@@ -54,7 +54,13 @@ public class SnapshotContentHashTest {
       }
     }
     assertThat(first.extensionConfigs().resources()).isEmpty();
-    assertThat(second.extensionConfigs().resources()).containsEntry("extension", EXTENSIONS.get(0));
+    assertThat(second.clusters().resources()).containsExactlyEntriesOf(ImmutableMap.of("foo", CLUSTERS.get(0)));
+    assertThat(second.endpoints().resources()).containsExactlyEntriesOf(ImmutableMap.of("foo", ENDPOINTS.get(0)));
+    assertThat(second.listeners().resources()).containsExactlyEntriesOf(ImmutableMap.of("listener", LISTENERS.get(0)));
+    assertThat(second.routes().resources()).containsExactlyEntriesOf(ImmutableMap.of("routes", ROUTES.get(0)));
+    assertThat(second.secrets().resources()).containsExactlyEntriesOf(ImmutableMap.of("secret", SECRETS.get(0)));
+    assertThat(second.extensionConfigs().resources())
+        .containsExactlyEntriesOf(ImmutableMap.of("extension", EXTENSIONS.get(0)));
   }
 
   @Test

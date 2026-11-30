@@ -56,18 +56,16 @@ public abstract class VersionedResource<T extends Message> {
    * @return the resource with a content-based version
    */
   public static <T extends Message> VersionedResource<T> createWithContentHash(final T resource) {
-    // Stream deterministic serialization into the hash without allocating the full encoded resource.
     final Hasher hasher = Hashing.sha256().newHasher();
-    final CodedOutputStream output =
+    final CodedOutputStream codedOutputStream =
         CodedOutputStream.newInstance(Funnels.asOutputStream(hasher));
-    output.useDeterministicSerialization();
+    codedOutputStream.useDeterministicSerialization();
     try {
-      resource.writeTo(output);
-      output.flush();
+      resource.writeTo(codedOutputStream);
+      codedOutputStream.flush();
     } catch (final IOException e) {
       throw new IllegalStateException("Failed to serialize resource for versioning", e);
     }
-    // Derive the version from encoded content rather than the object's Java hashCode().
     return create(resource, hasher.hash().toString());
   }
 
