@@ -1,9 +1,13 @@
 package io.envoyproxy.controlplane.cache;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.hash.Funnels;
+import com.google.common.hash.Hasher;
 import com.google.common.hash.Hashing;
+import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.Message;
 
+import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 
 @AutoValue
@@ -37,6 +41,32 @@ public abstract class VersionedResource<T extends Message> {
             .hashString(resourceHashCode(resource), StandardCharsets.UTF_8)
             .toString()
     );
+  }
+
+  /**
+   * Returns a resource versioned by the SHA-256 hash of its deterministically serialized content.
+   *
+   * <p>Equal messages serialized by the same protobuf implementation have the same version across
+   * processes. This is not a canonical representation across protobuf runtime or schema changes.
+   * Embedded {@code Any} payloads are opaque bytes and must be packed deterministically by callers
+   * when their contents require stable serialization. Unknown fields are included in the hash.
+   *
+   * @param resource the resource
+   * @param <T> the type of resource
+   * @return the resource with a content-based version
+   */
+  public static <T extends Message> VersionedResource<T> createWithContentHash(final T resource) {
+    final Hasher hasher = Hashing.sha256().newHasher();
+    final CodedOutputStream codedOutputStream =
+        CodedOutputStream.newInstance(Funnels.asOutputStream(hasher));
+    codedOutputStream.useDeterministicSerialization();
+    try {
+      resource.writeTo(codedOutputStream);
+      codedOutputStream.flush();
+    } catch (final IOException e) {
+      throw new IllegalStateException("Failed to serialize resource for versioning", e);
+    }
+    return create(resource, hasher.hash().toString());
   }
 
   private static <T extends Message> String resourceHashCode(T resource) {

@@ -163,6 +163,62 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
   }
 
   /**
+   * Creates a snapshot with all individual and collection versions derived from content.
+   *
+   * <p>Both Delta and state-of-the-world xDS use content-based versions. See
+   * {@link SnapshotResources#createWithContentHash(Iterable)} for collection versioning and
+   * {@link VersionedResource#createWithContentHash(Message)} for serialization guarantees.
+   *
+   * @param clusters the cluster resources
+   * @param endpoints the endpoint resources
+   * @param listeners the listener resources
+   * @param routes the route resources
+   * @param secrets the secret resources
+   * @return the snapshot
+   */
+  public static Snapshot createWithContentHash(
+      final Iterable<Cluster> clusters,
+      final Iterable<ClusterLoadAssignment> endpoints,
+      final Iterable<Listener> listeners,
+      final Iterable<RouteConfiguration> routes,
+      final Iterable<Secret> secrets) {
+
+    return createWithContentHash(clusters, endpoints, listeners, routes, secrets, Collections.emptySet());
+  }
+
+  /**
+   * Creates a snapshot with all individual and collection versions derived from content.
+   *
+   * <p>Both Delta and state-of-the-world xDS use content-based versions. See
+   * {@link SnapshotResources#createWithContentHash(Iterable)} for collection versioning and
+   * {@link VersionedResource#createWithContentHash(Message)} for serialization guarantees.
+   *
+   * @param clusters the cluster resources
+   * @param endpoints the endpoint resources
+   * @param listeners the listener resources
+   * @param routes the route resources
+   * @param secrets the secret resources
+   * @param extensionConfigs the ECDS extension config resources
+   * @return the snapshot
+   */
+  public static Snapshot createWithContentHash(
+      final Iterable<Cluster> clusters,
+      final Iterable<ClusterLoadAssignment> endpoints,
+      final Iterable<Listener> listeners,
+      final Iterable<RouteConfiguration> routes,
+      final Iterable<Secret> secrets,
+      final Iterable<TypedExtensionConfig> extensionConfigs) {
+
+    return new AutoValue_Snapshot(
+        SnapshotResources.createWithContentHash(clusters),
+        SnapshotResources.createWithContentHash(endpoints),
+        SnapshotResources.createWithContentHash(listeners),
+        SnapshotResources.createWithContentHash(routes),
+        SnapshotResources.createWithContentHash(secrets),
+        SnapshotResources.createWithContentHash(extensionConfigs));
+  }
+
+  /**
    * Creates an empty snapshot with the given version.
    *
    * @param version the version of the snapshot resources
