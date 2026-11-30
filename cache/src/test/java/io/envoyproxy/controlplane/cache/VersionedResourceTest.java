@@ -15,8 +15,19 @@ import io.envoyproxy.envoy.config.cluster.v3.Cluster;
 import java.io.IOException;
 import org.junit.Test;
 
+/**
+ * Checks that a resource's version is the SHA-256 hash of its deterministically serialized content.
+ *
+ * <p>The tests also show what counts as a content change. Adding map entries in a different order
+ * should produce the same version. Changing list order, explicitly setting a previously absent
+ * field, or adding unknown fields should produce a different version.
+ *
+ * <p>Any messages already contain serialized payload bytes. Those bytes are hashed as stored, so two
+ * equivalent payloads can produce different versions if they were packed differently.
+ */
 public class VersionedResourceTest {
 
+  // The wrapper keeps the original resource, hashes its bytes, and gives changed content a new version.
   @Test
   public void contentHashUsesSerializedBytesAndPreservesResource() {
     final Cluster cluster = Cluster.newBuilder().setName("foo").build();
@@ -28,12 +39,14 @@ public class VersionedResourceTest {
         .isNotEqualTo(result.version());
   }
 
+  // Adding the same map entries in a different order must produce the same version.
   @Test
   public void contentHashIgnoresMapInsertionOrder() {
     assertThat(VersionedResource.createWithContentHash(map("a", "b")).version())
         .isEqualTo(VersionedResource.createWithContentHash(map("b", "a")).version());
   }
 
+  // Reversing a list changes its content and must produce a different version.
   @Test
   public void contentHashPreservesRepeatedFieldOrder() {
     final Value first = Value.newBuilder().setStringValue("first").build();
@@ -44,6 +57,7 @@ public class VersionedResourceTest {
             .addValues(second).addValues(first).build()).version());
   }
 
+  // Explicitly setting an empty message field or adding unknown fields must change the version.
   @Test
   public void contentHashPreservesPresenceAndUnknownFields() {
     final Cluster cluster = Cluster.newBuilder().setName("foo").build();
@@ -56,6 +70,7 @@ public class VersionedResourceTest {
         .setUnknownFields(unknown).build()).version()).isNotEqualTo(version);
   }
 
+  // Equivalent Any payloads encoded differently get different versions until packed deterministically.
   @Test
   public void contentHashTreatsAnyPayloadAsOpaqueBytes() throws IOException {
     // Concatenating single-entry messages gives two valid encodings of the same map.
@@ -89,5 +104,4 @@ public class VersionedResourceTest {
     output.checkNoSpaceLeft();
     return Any.pack(message).toBuilder().setValue(ByteString.copyFrom(bytes)).build();
   }
-
 }
