@@ -22,6 +22,7 @@ static_resources:
   clusters:
     - connect_timeout: 1s
       type: STRICT_DNS
+      dns_lookup_family: V4_ONLY
       load_assignment:
         cluster_name: ads_cluster
         endpoints:
