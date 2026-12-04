@@ -1,5 +1,7 @@
 package io.envoyproxy.controlplane.server;
 
+import static io.envoyproxy.controlplane.cache.Resources.V3.CLUSTER_TYPE_URL;
+import static io.envoyproxy.controlplane.cache.Resources.V3.LISTENER_TYPE_URL;
 import static io.envoyproxy.envoy.config.core.v3.ApiVersion.V3;
 import static java.lang.String.format;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -21,6 +23,8 @@ import io.envoyproxy.controlplane.cache.TestResources;
 import io.envoyproxy.controlplane.cache.Watch;
 import io.envoyproxy.controlplane.cache.WatchCancelledException;
 import io.envoyproxy.controlplane.cache.XdsRequest;
+import io.envoyproxy.controlplane.cache.v3.SimpleCache;
+import io.envoyproxy.controlplane.cache.v3.Snapshot;
 import io.envoyproxy.controlplane.server.exception.RequestException;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
 import io.envoyproxy.envoy.config.core.v3.Node;
@@ -34,8 +38,10 @@ import io.envoyproxy.envoy.service.cluster.v3.ClusterDiscoveryServiceGrpc.Cluste
 import io.envoyproxy.envoy.service.discovery.v3.AggregatedDiscoveryServiceGrpc;
 import io.envoyproxy.envoy.service.discovery.v3.AggregatedDiscoveryServiceGrpc.AggregatedDiscoveryServiceStub;
 import io.envoyproxy.envoy.service.discovery.v3.DeltaDiscoveryRequest;
+import io.envoyproxy.envoy.service.discovery.v3.DeltaDiscoveryResponse;
 import io.envoyproxy.envoy.service.discovery.v3.DiscoveryRequest;
 import io.envoyproxy.envoy.service.discovery.v3.DiscoveryResponse;
+import io.envoyproxy.envoy.service.discovery.v3.Resource;
 import io.envoyproxy.envoy.service.endpoint.v3.EndpointDiscoveryServiceGrpc;
 import io.envoyproxy.envoy.service.endpoint.v3.EndpointDiscoveryServiceGrpc.EndpointDiscoveryServiceStub;
 import io.envoyproxy.envoy.service.extension.v3.ExtensionConfigDiscoveryServiceGrpc;
@@ -52,9 +58,12 @@ import io.grpc.stub.StreamObserver;
 import io.grpc.testing.GrpcServerRule;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -1048,6 +1057,115 @@ public class V3DiscoveryServerTest {
     assertThat(callbacks.streamOpenCount).hasValue(1);
     assertThat(callbacks.streamRequestCount).hasValue(1);
     assertThat(callbacks.streamResponseCount).hasValue(0);
+  }
+
+  // Each resource type restores its own retained versions, even when resource names overlap.
+  @Test
+  public void unchangedResourcesAreNotResentOnReconnect() {
+    final Cluster foo = Cluster.newBuilder().setName("foo").build();
+    for (final boolean ads : new boolean[] {true, false}) {
+      final DeltaReconnectFixture reconnect = new DeltaReconnectFixture(ads);
+      final Listener listener = Listener.newBuilder().setName("foo").build();
+      final Snapshot current = Snapshot.create(ImmutableList.of(foo), Collections.emptyList(),
+          ImmutableList.of(listener), Collections.emptyList(), Collections.emptyList(), "snapshot");
+      reconnect.cache.setSnapshot("group", current);
+      final StreamObserver<DeltaDiscoveryRequest> clusters = reconnect.stream(CLUSTER_TYPE_URL);
+      clusters.onNext(request(CLUSTER_TYPE_URL)
+          .putInitialResourceVersions("foo", version(current, "foo")).build());
+      final StreamObserver<DeltaDiscoveryRequest> listeners = ads ? clusters : reconnect.stream(LISTENER_TYPE_URL);
+      listeners.onNext(request(LISTENER_TYPE_URL).putInitialResourceVersions("foo",
+          current.listeners().versionedResources().get("foo").version()).build());
+      assertThat(reconnect.responses).isEmpty();
+    }
+  }
+
+  // Reconcile retained resources with the snapshot, including deletions while the server was unavailable.
+  @Test
+  public void reconnectSendsChangesAndRemovalsOnly() {
+    final Cluster foo = Cluster.newBuilder().setName("foo").build();
+    final Cluster bar = Cluster.newBuilder().setName("bar").build();
+    for (final boolean ads : new boolean[] {true, false}) {
+      final DeltaReconnectFixture reconnect = new DeltaReconnectFixture(ads);
+      final Cluster removed = Cluster.newBuilder().setName("removed").build();
+      final Snapshot previous = snapshot(foo, bar, removed);
+      final Cluster changed = foo.toBuilder().setAltStatName("updated").build();
+      final Cluster added = Cluster.newBuilder().setName("added").build();
+      reconnect.cache.setSnapshot("group", snapshot(changed, bar, added));
+      reconnect.stream(CLUSTER_TYPE_URL).onNext(request(CLUSTER_TYPE_URL)
+          .putInitialResourceVersions("foo", version(previous, "foo"))
+          .putInitialResourceVersions("bar", version(previous, "bar"))
+          .putInitialResourceVersions("removed", version(previous, "removed")).build());
+      assertThat(reconnect.responses).hasSize(1);
+      assertThat(reconnect.responses.get(0).getResourcesList()).extracting(Resource::getName)
+          .containsExactlyInAnyOrder("foo", "added");
+      assertThat(reconnect.responses.get(0).getRemovedResourcesList()).containsExactly("removed");
+    }
+  }
+
+  // Explicit subscriptions still require a reply; unsubscribed resources must not produce removals.
+  @Test
+  public void reconnectHonorsSubscriptionChanges() {
+    final Cluster bar = Cluster.newBuilder().setName("bar").build();
+    for (final boolean ads : new boolean[] {true, false}) {
+      final DeltaReconnectFixture reconnect = new DeltaReconnectFixture(ads);
+      final Snapshot current = snapshot(bar);
+      reconnect.cache.setSnapshot("group", current);
+      reconnect.stream(CLUSTER_TYPE_URL).onNext(request(CLUSTER_TYPE_URL)
+          .putInitialResourceVersions("foo", "retained")
+          .putInitialResourceVersions("bar", version(current, "bar"))
+          .addResourceNamesUnsubscribe("foo").addResourceNamesSubscribe("bar").build());
+      assertThat(reconnect.responses).hasSize(1);
+      assertThat(reconnect.responses.get(0).getResourcesList()).extracting(Resource::getName).containsExactly("bar");
+      assertThat(reconnect.responses.get(0).getRemovedResourcesList()).isEmpty();
+    }
+  }
+
+  private static Snapshot snapshot(final Cluster... clusters) {
+    return Snapshot.create(ImmutableList.copyOf(clusters), Collections.emptyList(),
+        Collections.emptyList(), Collections.emptyList(), Collections.emptyList(), "snapshot");
+  }
+
+  private static String version(final Snapshot snapshot, final String name) {
+    return snapshot.clusters().versionedResources().get(name).version();
+  }
+
+  private static DeltaDiscoveryRequest.Builder request(final String type) {
+    return DeltaDiscoveryRequest.newBuilder().setNode(NODE).setTypeUrl(type);
+  }
+
+  private static final class DeltaReconnectFixture {
+    private final boolean ads;
+    private final SimpleCache<String> cache = new SimpleCache<>(node -> "group");
+    private final V3DiscoveryServer server = new V3DiscoveryServer(cache);
+    private final List<DeltaDiscoveryResponse> responses = new ArrayList<>();
+
+    private DeltaReconnectFixture(final boolean ads) {
+      this.ads = ads;
+    }
+
+    private StreamObserver<DeltaDiscoveryRequest> stream(final String type) {
+      final StreamObserver<DeltaDiscoveryResponse> observer = new StreamObserver<DeltaDiscoveryResponse>() {
+        @Override
+        public void onNext(final DeltaDiscoveryResponse response) {
+          responses.add(response);
+        }
+
+        @Override
+        public void onError(final Throwable error) {
+          throw new AssertionError(error);
+        }
+
+        @Override
+        public void onCompleted() {
+        }
+      };
+      if (ads) {
+        return server.getAggregatedDiscoveryServiceImpl().deltaAggregatedResources(observer);
+      }
+      return type.equals(CLUSTER_TYPE_URL)
+          ? server.getClusterDiscoveryServiceImpl().deltaClusters(observer)
+          : server.getListenerDiscoveryServiceImpl().deltaListeners(observer);
+    }
   }
 
   private static Table<String, String, Collection<? extends Message>> createResponses() {
