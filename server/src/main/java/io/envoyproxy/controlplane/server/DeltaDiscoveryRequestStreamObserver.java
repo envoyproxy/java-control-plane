@@ -83,7 +83,8 @@ public abstract class DeltaDiscoveryRequestStreamObserver<V, X, Y> implements St
 
     // Restore the client's retained versions once per resource type on each stream.
     if (initializedResourceTypes.add(requestTypeUrl)) {
-      updateTrackedResources(requestTypeUrl, request.getInitialResourceVersionsMap(), Collections.emptyList());
+      updateTrackedResources(
+          requestTypeUrl, request.getInitialResourceVersionsMap(), Collections.emptyList());
     }
 
     // always update subscriptions
