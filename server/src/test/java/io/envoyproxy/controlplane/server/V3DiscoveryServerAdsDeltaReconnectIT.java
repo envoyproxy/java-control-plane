@@ -20,7 +20,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import org.junit.Test;
 
-public class V3DiscoveryServerDeltaReconnectIT {
+public class V3DiscoveryServerAdsDeltaReconnectIT {
 
   // Keep Envoy running across xDS server restarts.
   @Test
