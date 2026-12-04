@@ -8,6 +8,8 @@ import io.envoyproxy.controlplane.server.exception.RequestException;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -35,6 +37,7 @@ public abstract class DeltaDiscoveryRequestStreamObserver<V, X, Y> implements St
   final DiscoveryServer<?, ?, V, X, Y> discoveryServer;
   private volatile long streamNonce;
   private volatile boolean isClosing;
+  private final Set<String> initializedResourceTypes = new HashSet<>();
 
   DeltaDiscoveryRequestStreamObserver(String defaultTypeUrl,
                                       StreamObserver<X> responseObserver,
@@ -76,6 +79,12 @@ public abstract class DeltaDiscoveryRequestStreamObserver<V, X, Y> implements St
       version = "";
     } else {
       version = latestVersion(requestTypeUrl);
+    }
+
+    // Restore the client's retained versions once per resource type on each stream.
+    if (initializedResourceTypes.add(requestTypeUrl)) {
+      updateTrackedResources(
+          requestTypeUrl, request.getInitialResourceVersionsMap(), Collections.emptyList());
     }
 
     // always update subscriptions
