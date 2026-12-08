@@ -41,13 +41,15 @@ reusable workflow is called which creates a PR that upgrades the Envoy API to th
 available release.
 
 ### Releasing a new version
-To release and publish a new version, do the following:
-1. create a personal API token in CircleCI by following the instructions listed [here](https://circleci.com/docs/2.0/managing-api-tokens/#creating-a-personal-api-token)
-2. from terminal, curl the CircleCI API as follows
 
-```
- curl -X POST \
-    -H "Content-Type: application/json" \
-    -d '{ "build_parameters": { "RELEASE": "<e.g. 0.1.29>", "NEXT": "<e.g. 0.1.30-SNAPSHOT>" } }' \
-    "https://circleci.com/api/v1.1/project/github/envoyproxy/java-control-plane/tree/main?circle-token=<API token>"
+Set `CIRCLE_TOKEN` to a [personal CircleCI API token](https://circleci.com/docs/managing-api-tokens/).
+Trigger a pipeline on `main` with the release version and the next development version.
+For example, to publish `1.0.56` to Maven Central and advance development to `1.0.57-SNAPSHOT`, run
+
+```sh
+curl --fail-with-body --silent --show-error \
+  -H "Circle-Token: ${CIRCLE_TOKEN:?Set CIRCLE_TOKEN to your personal CircleCI API token}" \
+  -H 'Content-Type: application/json' \
+  -d '{"branch":"main","parameters":{"release":"1.0.56","next":"1.0.57-SNAPSHOT"}}' \
+  https://circleci.com/api/v2/project/gh/envoyproxy/java-control-plane/pipeline
 ```
