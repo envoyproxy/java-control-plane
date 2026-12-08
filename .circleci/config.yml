@@ -1,4 +1,12 @@
 version: 2.1
+parameters:
+  release:
+    type: string
+    default: ""
+  next:
+    type: string
+    default: ""
+
 jobs:
   build:
     machine:
@@ -39,8 +47,16 @@ jobs:
       # Deploy if on main branch. If the $RELEASE and $NEXT variables are set then prepare a full maven release.
       - run:
           name: Deploy
+          environment:
+            REQUESTED_RELEASE: << pipeline.parameters.release >>
+            REQUESTED_NEXT: << pipeline.parameters.next >>
           command: |
             if [ "${CIRCLE_BRANCH}" == "main" ]; then
+              if [[ -n "${REQUESTED_RELEASE}" || -n "${REQUESTED_NEXT}" ]]; then
+                RELEASE="${REQUESTED_RELEASE:?Specify both release and next}"
+                NEXT="${REQUESTED_NEXT:?Specify both release and next}"
+              fi
+
               echo $GPG_KEY | base64 --decode > signing-key
               gpg --batch --passphrase $GPG_PASSPHRASE --import signing-key
               shred signing-key
@@ -48,7 +64,7 @@ jobs:
               if [[ -n "${RELEASE}" && -n "${NEXT}" ]]; then
                 git config --global user.email "envoy-bot@users.noreply.github.com"
                 git config --global user.name "envoy-bot"
-                mvn -B -s .circleci/settings.xml release:prepare -Darguments="-s .circleci/settings.xml" -DreleaseVersion=$RELEASE -DdevelopmentVersion=$NEXT -DscmCommentPrefix="release: "
+                mvn -B -s .circleci/settings.xml release:prepare -Darguments="-s .circleci/settings.xml" -DreleaseVersion="$RELEASE" -DdevelopmentVersion="$NEXT" -DscmCommentPrefix="release: "
               else
                 mvn -B -s .circleci/settings.xml deploy
               fi
