@@ -1,7 +1,11 @@
 package io.envoyproxy.controlplane.cache;
 
 import com.google.auto.value.AutoValue;
+import com.google.common.collect.ImmutableSortedMap;
+import com.google.common.hash.Hasher;
+import com.google.common.hash.Hashing;
 import com.google.protobuf.Message;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collector;
@@ -44,6 +48,45 @@ public abstract class SnapshotResources<T extends Message> {
         resourcesMapBuilder.getVersionedResources(),
         resourcesMapBuilder.getResources(),
         versionResolver);
+  }
+
+  /**
+   * Creates a collection with content-based individual resource and collection versions.
+   *
+   * <p>Each resource is hashed once using {@link VersionedResource#createWithContentHash(Message)}.
+   * The collection version hashes the resulting name/version pairs in resource-name order, so
+   * additions, changes and removals change its version, but input iteration order does not.
+   * Empty collections have a nonempty version. Versions are scoped to a resource type; empty
+   * collections of different types can have the same version.
+   *
+   * <p>The same full-collection version is returned for every subscription. This factory does not
+   * change xDS subscription, deletion or dependency-warming semantics.
+   *
+   * @param resources the resources, which are consumed once and must have unique names
+   * @param <T> the type of resource
+   * @return the resources with content-based versions
+   */
+  public static <T extends Message> SnapshotResources<T> createWithContentHash(final Iterable<T> resources) {
+    final ResourceMapBuilder<T> resourceMapBuilder = new ResourceMapBuilder<>();
+    for (final T resource : resources) {
+      resourceMapBuilder.put(VersionedResource.createWithContentHash(resource));
+    }
+    final Map<String, VersionedResource<T>> versionedResourcesByName =
+        resourceMapBuilder.getVersionedResources();
+
+    final Hasher hasher = Hashing.sha256().newHasher();
+    ImmutableSortedMap.copyOf(versionedResourcesByName).forEach((name, versionedResource) -> {
+      final byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+      hasher.putInt(nameBytes.length).putBytes(nameBytes);
+      final byte[] versionBytes = versionedResource.version().getBytes(StandardCharsets.UTF_8);
+      hasher.putInt(versionBytes.length).putBytes(versionBytes);
+    });
+
+    final String collectionVersion = hasher.hash().toString();
+    return new AutoValue_SnapshotResources<>(
+        versionedResourcesByName,
+        resourceMapBuilder.getResources(),
+        ignoredResourceNames -> collectionVersion);
   }
 
   private static <T extends Message> ResourceMapBuilder<T> createResourcesMap(
