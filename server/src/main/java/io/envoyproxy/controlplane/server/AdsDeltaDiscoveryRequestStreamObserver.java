@@ -30,6 +30,8 @@ public class AdsDeltaDiscoveryRequestStreamObserver<V, X, Y> extends DeltaDiscov
   // so they are safe from race, no need for concurrent map
   private final Map<String, Map<String, String>> trackedResourceMap;
   private final Map<String, Set<String>> pendingResourceMap;
+  // A named subscription can outlive a removal or an overlapping wildcard subscription.
+  private final Map<String, Set<String>> customSubscriptions = new HashMap<>();
 
   AdsDeltaDiscoveryRequestStreamObserver(StreamObserver<X> responseObserver,
                                          long streamId,
@@ -103,7 +105,15 @@ public class AdsDeltaDiscoveryRequestStreamObserver<V, X, Y> extends DeltaDiscov
 
   @Override
   Map<String, String> resourceVersions(String typeUrl) {
-    return trackedResourceMap.getOrDefault(typeUrl, Collections.emptyMap());
+    Map<String, String> tracked = trackedResourceMap.getOrDefault(typeUrl, Collections.emptyMap());
+    Set<String> subscriptions = customSubscriptions.get(typeUrl);
+    if (subscriptions == null) {
+      return tracked;
+    }
+    // Keep named interest after a removal or a NACK, without claiming an accepted content hash.
+    Map<String, String> versions = new HashMap<>(tracked);
+    subscriptions.stream().filter(name -> !name.equals("*")).forEach(name -> versions.putIfAbsent(name, ""));
+    return versions;
   }
 
   @Override
@@ -114,7 +124,8 @@ public class AdsDeltaDiscoveryRequestStreamObserver<V, X, Y> extends DeltaDiscov
   @Override
   boolean isWildcard(String typeUrl) {
     Resources.ResourceType resourceType = Resources.TYPE_URLS_TO_RESOURCE_TYPE.get(typeUrl);
-    return Resources.ResourceType.CLUSTER.equals(resourceType)
+    return customSubscriptions.getOrDefault(typeUrl, Collections.emptySet()).contains("*")
+        || Resources.ResourceType.CLUSTER.equals(resourceType)
         || Resources.ResourceType.LISTENER.equals(resourceType);
   }
 
@@ -125,9 +136,16 @@ public class AdsDeltaDiscoveryRequestStreamObserver<V, X, Y> extends DeltaDiscov
 
     Map<String, String> trackedResources = trackedResourceMap.computeIfAbsent(typeUrl, s -> new HashMap<>());
     Set<String> pendingResources = pendingResourceMap.computeIfAbsent(typeUrl, s -> new HashSet<>());
+    Set<String> subscriptions = customSubscriptions.get(typeUrl);
     resourcesVersions.forEach((k, v) -> {
-      trackedResources.put(k, v);
-      pendingResources.remove(k);
+      // A wildcard added while this response was in flight may cover previously dropped names.
+      if (subscriptions == null || subscriptions.contains(k)
+          || (subscriptions.contains("*") && !pendingResources.contains("*"))) {
+        trackedResources.put(k, v);
+        if (subscriptions == null) {
+          pendingResources.remove(k);
+        }
+      }
     });
     removedResources.forEach(trackedResources::remove);
   }
@@ -139,12 +157,35 @@ public class AdsDeltaDiscoveryRequestStreamObserver<V, X, Y> extends DeltaDiscov
 
     Map<String, String> trackedResources = trackedResourceMap.computeIfAbsent(typeUrl, s -> new HashMap<>());
     Set<String> pendingResources = pendingResourceMap.computeIfAbsent(typeUrl, s -> new HashSet<>());
-    // unsubscribe first
-    resourceNamesUnsubscribe.forEach(s -> {
-      trackedResources.remove(s);
-      pendingResources.remove(s);
+    if (Resources.TYPE_URLS_TO_RESOURCE_TYPE.containsKey(typeUrl)) {
+      resourceNamesUnsubscribe.forEach(s -> {
+        trackedResources.remove(s);
+        pendingResources.remove(s);
+      });
+      pendingResources.addAll(resourceNamesSubscribe);
+      return;
+    }
+
+    Set<String> subscriptions = customSubscriptions.computeIfAbsent(typeUrl, s -> {
+      Set<String> initial = new HashSet<>();
+      // Only an initial empty request implies a wildcard. Empty ACKs leave interest unchanged.
+      if (resourceNamesSubscribe.isEmpty() && resourceNamesUnsubscribe.isEmpty()) {
+        initial.add("*");
+      }
+      return initial;
     });
+    for (String name : resourceNamesUnsubscribe) {
+      if (subscriptions.remove(name)) {
+        // If a wildcard still covers this name, the client needs confirmation that it can keep it.
+        pendingResources.add(name);
+      }
+    }
+    subscriptions.addAll(resourceNamesSubscribe);
     pendingResources.addAll(resourceNamesSubscribe);
+    if (!subscriptions.contains("*")) {
+      trackedResources.keySet().retainAll(subscriptions);
+      pendingResources.retainAll(subscriptions);
+    }
   }
 
   @Override
@@ -154,7 +195,13 @@ public class AdsDeltaDiscoveryRequestStreamObserver<V, X, Y> extends DeltaDiscov
         watch.cancel();
       }
 
-      return watchCreator.get();
+      DeltaWatch next = watchCreator.get();
+      if (customSubscriptions.containsKey(typeUrl)) {
+        // Each watch consumes the current replay requests. New requests arriving before the ACK
+        // belong to the next watch and must survive that ACK.
+        pendingResourceMap.remove(typeUrl);
+      }
+      return next;
     });
   }
 }

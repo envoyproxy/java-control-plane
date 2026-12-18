@@ -49,6 +49,28 @@ public abstract class XdsRequest {
     return v3Request().getVersionInfo();
   }
 
+  /**
+   * Watches after a NACK should wait for a change to the rejected version, while callbacks
+   * still receive the original request with the client's last accepted version.
+   */
+  public XdsRequest withRejectedVersion(String version) {
+    return new XdsRequest() {
+      @Override
+      public DiscoveryRequest v3Request() {
+        return XdsRequest.this.v3Request();
+      }
+
+      @Override
+      String watchVersion() {
+        return version;
+      }
+    };
+  }
+
+  String watchVersion() {
+    return getVersionInfo();
+  }
+
   /** Returns the response nonce from the underlying DiscoveryRequest. */
   public String getResponseNonce() {
     return v3Request().getResponseNonce();

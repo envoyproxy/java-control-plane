@@ -49,6 +49,14 @@ public class ResourcesTest {
       UUID.randomUUID().toString());
 
   @Test
+  public void customResourceTypesUseV3Transport() {
+    assertThat(Resources.getResourceApiVersion("type.googleapis.com/example.Policy"))
+        .isEqualTo(Resources.ApiVersion.V3);
+    assertThatThrownBy(() -> Resources.getResourceApiVersion("type.googleapis.com/envoy.api.v2.Cluster"))
+        .isInstanceOf(RuntimeException.class).hasMessageContaining("Unsupported API version");
+  }
+
+  @Test
   public void getResourceNameReturnsExpectedNameForValidResourceMessage() {
     ImmutableMap<VersionedResource<? extends Message>, String> cases =
         ImmutableMap.of(

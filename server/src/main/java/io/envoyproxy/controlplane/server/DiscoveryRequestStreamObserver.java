@@ -12,11 +12,12 @@ import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import io.grpc.stub.StreamObserver;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLongFieldUpdater;
 import java.util.function.Supplier;
-import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -37,6 +38,7 @@ public abstract class DiscoveryRequestStreamObserver<T, U> implements StreamObse
   volatile boolean hasClusterChanged;
   private volatile long streamNonce;
   private volatile boolean isClosing;
+  private final Set<String> explicitCustomSubscriptions = new HashSet<>();
 
   DiscoveryRequestStreamObserver(String defaultTypeUrl,
                                  StreamObserver<U> responseObserver,
@@ -56,6 +58,11 @@ public abstract class DiscoveryRequestStreamObserver<T, U> implements StreamObse
   public void onNext(T rawRequest) {
     XdsRequest request = discoveryServer.wrapXdsRequest(rawRequest);
     String requestTypeUrl = request.getTypeUrl().isEmpty() ? defaultTypeUrl : request.getTypeUrl();
+    boolean custom = !Resources.TYPE_URLS_TO_RESOURCE_TYPE.containsKey(requestTypeUrl);
+    if (custom && (!ads() || !Resources.isV3TypeUrl(requestTypeUrl))) {
+      onError(Status.INVALID_ARGUMENT.withDescription("Invalid type URL for this stream").asRuntimeException());
+      return;
+    }
     String nonce = request.getResponseNonce();
 
     if (LOGGER.isDebugEnabled()) {
@@ -78,14 +85,35 @@ public abstract class DiscoveryRequestStreamObserver<T, U> implements StreamObse
     String resourceNonce = latestDiscoveryResponse == null ? null : latestDiscoveryResponse.nonce();
 
     if (isNullOrEmpty(resourceNonce) || resourceNonce.equals(nonce)) {
-      if (!request.hasErrorDetail() && latestDiscoveryResponse != null) {
-        setAckedResources(requestTypeUrl, latestDiscoveryResponse.resourceNames());
+      // After an explicit subscription, an empty list unsubscribes from this type.
+      if (custom) {
+        if (!request.getResourceNamesList().isEmpty()) {
+          explicitCustomSubscriptions.add(requestTypeUrl);
+        } else if (explicitCustomSubscriptions.contains(requestTypeUrl)) {
+          computeWatch(requestTypeUrl, () -> null);
+          setLatestResponse(requestTypeUrl, LatestDiscoveryResponse.create(nonce, "", Collections.emptySet()));
+          setAckedResources(requestTypeUrl, Collections.emptySet());
+          return;
+        }
       }
 
+      if (!request.hasErrorDetail() && latestDiscoveryResponse != null) {
+        Set<String> known = latestDiscoveryResponse.resourceNames();
+        if (custom && !request.getResourceNamesList().isEmpty() && !request.getResourceNamesList().contains("*")) {
+          // A narrower subscription can reuse this nonce. Forget dropped names so they can be requested again.
+          known = new HashSet<>(known);
+          known.retainAll(new HashSet<>(request.getResourceNamesList()));
+          setLatestResponse(requestTypeUrl,
+              LatestDiscoveryResponse.create(nonce, latestDiscoveryResponse.version(), known));
+        }
+        setAckedResources(requestTypeUrl, known);
+      }
+
+      boolean rejected = custom && request.hasErrorDetail() && latestDiscoveryResponse != null;
       computeWatch(requestTypeUrl, () -> discoveryServer.configWatcher.createWatch(
           ads(),
-          request,
-          ackedResources(requestTypeUrl),
+          rejected ? request.withRejectedVersion(latestDiscoveryResponse.version()) : request,
+          rejected ? latestDiscoveryResponse.resourceNames() : ackedResources(requestTypeUrl),
           r -> executor.execute(() -> send(r, requestTypeUrl)),
           hasClusterChanged,
           discoveryServer.startupConfigs().allowDefaultEmptyEdsUpdate()
@@ -156,13 +184,8 @@ public abstract class DiscoveryRequestStreamObserver<T, U> implements StreamObse
     // Store the latest response *before* we send the response. This ensures that by the time the request
     // is processed the map is guaranteed to be updated. Doing it afterwards leads to a race conditions
     // which may see the incoming request arrive before the map is updated, failing the nonce check erroneously.
-    setLatestResponse(
-        typeUrl,
-        LatestDiscoveryResponse.create(
-            nonce,
-            response.resources().stream().map(Resources::getResourceName).collect(Collectors.toSet())
-        )
-    );
+    setLatestResponse(typeUrl,
+        LatestDiscoveryResponse.create(nonce, response.version(), response.resourceNames()));
 
     synchronized (responseObserver) {
       if (!isClosing) {

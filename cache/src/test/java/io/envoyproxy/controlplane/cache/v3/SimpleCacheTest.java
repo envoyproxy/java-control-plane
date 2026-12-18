@@ -5,8 +5,13 @@ import static io.envoyproxy.controlplane.cache.Resources.V3.ROUTE_TYPE_URL;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Sets;
+import com.google.protobuf.BoolValue;
 import com.google.protobuf.Message;
+import com.google.protobuf.StringValue;
+import io.envoyproxy.controlplane.cache.DeltaResponse;
+import io.envoyproxy.controlplane.cache.DeltaXdsRequest;
 import io.envoyproxy.controlplane.cache.NodeGroup;
 import io.envoyproxy.controlplane.cache.Resources;
 import io.envoyproxy.controlplane.cache.Response;
@@ -21,6 +26,7 @@ import io.envoyproxy.envoy.config.endpoint.v3.ClusterLoadAssignment;
 import io.envoyproxy.envoy.config.listener.v3.Listener;
 import io.envoyproxy.envoy.config.route.v3.RouteConfiguration;
 import io.envoyproxy.envoy.extensions.transport_sockets.tls.v3.Secret;
+import io.envoyproxy.envoy.service.discovery.v3.DeltaDiscoveryRequest;
 import io.envoyproxy.envoy.service.discovery.v3.DiscoveryRequest;
 import java.util.Collections;
 import java.util.HashMap;
@@ -42,6 +48,8 @@ public class SimpleCacheTest {
   private static final String ROUTE_NAME = "route0";
   private static final String SECRET_NAME = "secret0";
   private static final String EXTENSION_CONFIG_NAME = "extensionConfig0";
+  private static final String STRING_TYPE_URL = "type.googleapis.com/google.protobuf.StringValue";
+  private static final String BOOL_TYPE_URL = "type.googleapis.com/google.protobuf.BoolValue";
 
   private static final String VERSION1 = UUID.randomUUID().toString();
   private static final String VERSION2 = UUID.randomUUID().toString();
@@ -248,6 +256,70 @@ public class SimpleCacheTest {
     for (String typeUrl : Resources.V3.TYPE_URLS) {
       assertThatWatchReceivesSnapshot(watches.get(typeUrl), SNAPSHOT1);
     }
+  }
+
+  @Test
+  public void customWatchesAreIsolatedByTypeUrlAndFollowBuiltIns() {
+    SimpleCache<String> cache = new SimpleCache<>(new SingleNodeGroup());
+    ResponseTracker tracker = new ResponseTracker();
+    for (String typeUrl : ImmutableList.of(STRING_TYPE_URL, BOOL_TYPE_URL, CLUSTER_TYPE_URL)) {
+      cache.createWatch(true, XdsRequest.create(DiscoveryRequest.newBuilder()
+          .setTypeUrl(typeUrl).addResourceNames(CLUSTER_NAME).build()), Collections.emptySet(), tracker);
+    }
+
+    Snapshot snapshot = SNAPSHOT1
+        .withCustomResources(STRING_TYPE_URL, ImmutableMap.of(
+            CLUSTER_NAME, StringValue.of("value"), "other", StringValue.of("ignored")), VERSION1)
+        .withCustomResources(BOOL_TYPE_URL, ImmutableMap.of(CLUSTER_NAME, BoolValue.of(true)), VERSION1);
+    cache.setSnapshot(SingleNodeGroup.GROUP, snapshot);
+
+    assertThat(tracker.responses.getFirst().request().getTypeUrl()).isEqualTo(CLUSTER_TYPE_URL);
+    assertThat(tracker.responses).extracting(r -> r.request().getTypeUrl())
+        .containsExactlyInAnyOrder(CLUSTER_TYPE_URL, STRING_TYPE_URL, BOOL_TYPE_URL);
+    for (Response response : tracker.responses) {
+      assertThat(response.resourceNames()).containsExactly(CLUSTER_NAME);
+      assertThat(response.resources().toArray())
+          .containsExactly(snapshot.resources(response.request().getTypeUrl()).get(CLUSTER_NAME).resource());
+    }
+    assertThat(cache.statusInfo(SingleNodeGroup.GROUP).numWatches()).isZero();
+  }
+
+  @Test
+  public void customDeltaWatchReportsChangesAndRemovalsByExplicitName() {
+    SimpleCache<String> cache = new SimpleCache<>(new SingleNodeGroup());
+    DeltaXdsRequest request = DeltaXdsRequest.create(DeltaDiscoveryRequest.newBuilder()
+        .setTypeUrl(STRING_TYPE_URL).build());
+    LinkedList<DeltaResponse> responses = new LinkedList<>();
+    cache.createDeltaWatch(request, "", Collections.emptyMap(), Collections.emptySet(), true, responses::add, false);
+    assertThat(cache.clearSnapshot(SingleNodeGroup.GROUP)).isFalse();
+
+    cache.setSnapshot(SingleNodeGroup.GROUP, SNAPSHOT1.withCustomResources(STRING_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("one"), "b", StringValue.of("two")), VERSION1));
+    DeltaResponse first = responses.removeFirst();
+    assertThat(first.resources()).containsOnlyKeys("a", "b");
+    Map<String, String> retained = ImmutableMap.of(
+        "a", first.resources().get("a").version(), "b", first.resources().get("b").version());
+    cache.createDeltaWatch(request, first.version(), retained, Collections.emptySet(), true, responses::add, false);
+
+    cache.setSnapshot(SingleNodeGroup.GROUP, SNAPSHOT1.withCustomResources(STRING_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("updated")), VERSION2));
+    assertThat(responses).hasSize(1);
+    DeltaResponse update = responses.getFirst();
+    assertThat(update.version()).isEqualTo(VERSION2);
+    assertThat(update.resources()).containsOnlyKeys("a");
+    assertThat(update.resources().get("a").resource()).isEqualTo(StringValue.of("updated"));
+    assertThat(update.removedResources()).containsExactly("b");
+
+    // A reconnect that retains the latest content has no system version. Dropping the type must
+    // still send a removal even though the next snapshot also reports an empty system version.
+    cache.createDeltaWatch(request, "", ImmutableMap.of("a", update.resources().get("a").version()),
+        Collections.emptySet(), true, responses::add, false);
+    assertThat(responses).hasSize(1);
+    cache.setSnapshot(SingleNodeGroup.GROUP, SNAPSHOT1);
+    assertThat(responses).hasSize(2);
+    assertThat(responses.getLast().removedResources()).containsExactly("a");
+    assertThat(cache.clearSnapshot(SingleNodeGroup.GROUP)).isTrue();
+    assertThat(cache.statusInfo(SingleNodeGroup.GROUP)).isNull();
   }
 
   @Test

@@ -13,13 +13,44 @@ public class CacheStatusInfoAggregator<T> {
   private final ConcurrentMap<T, ConcurrentMap<Resources.ResourceType, DeltaCacheStatusInfo<T>>> deltaStatuses =
       new ConcurrentHashMap<>();
 
-  public Collection<T> groups() {
-    return Stream.concat(statuses.keySet().stream(), deltaStatuses.keySet().stream()).collect(Collectors.toSet());
+  // Keep one pair of watch sets per group. A custom type URL lives only as long as its watch.
+  private final ConcurrentMap<T, CustomStatus<T>> customStatuses = new ConcurrentHashMap<>();
+
+  static final class CustomStatus<T> {
+    final CacheStatusInfo<T> sotw;
+    final DeltaCacheStatusInfo<T> delta;
+
+    CustomStatus(T group) {
+      sotw = new CacheStatusInfo<>(group);
+      delta = new DeltaCacheStatusInfo<>(group);
+    }
   }
 
+  CustomStatus<T> getCustomStatus(T group) {
+    return customStatuses.get(group);
+  }
+
+  CustomStatus<T> getOrAddCustomStatus(T group) {
+    return customStatuses.computeIfAbsent(group, CustomStatus::new);
+  }
+
+  Stream<StatusInfo<T>> allStatuses(T group) {
+    Stream<StatusInfo<T>> builtIn = Stream.concat(getStatus(group).values().stream(),
+        getDeltaStatus(group).values().stream());
+    CustomStatus<T> custom = getCustomStatus(group);
+    return custom == null ? builtIn : Stream.concat(builtIn, Stream.of(custom.sotw, custom.delta));
+  }
+
+  public Collection<T> groups() {
+    return Stream.of(statuses.keySet(), deltaStatuses.keySet(), customStatuses.keySet())
+        .flatMap(Collection::stream).collect(Collectors.toSet());
+  }
+
+  /** Removes all watch state for this group. */
   public void remove(T group) {
     statuses.remove(group);
     deltaStatuses.remove(group);
+    customStatuses.remove(group);
   }
 
   /**
@@ -47,10 +78,7 @@ public class CacheStatusInfoAggregator<T> {
    * @return true if statuses for specific group have any watcher.
    */
   public boolean hasStatuses(T group) {
-    Map<Resources.ResourceType, CacheStatusInfo<T>> status = getStatus(group);
-    Map<Resources.ResourceType, DeltaCacheStatusInfo<T>> deltaStatus = getDeltaStatus(group);
-    return status.values().stream().mapToLong(CacheStatusInfo::numWatches).sum()
-        + deltaStatus.values().stream().mapToLong(DeltaCacheStatusInfo::numWatches).sum() > 0;
+    return allStatuses(group).anyMatch(status -> status.numWatches() > 0);
   }
 
   /**
