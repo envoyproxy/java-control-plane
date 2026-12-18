@@ -11,12 +11,15 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
+import com.google.protobuf.StringValue;
 import io.envoyproxy.controlplane.cache.SnapshotConsistencyException;
 import io.envoyproxy.controlplane.cache.TestResources;
 import io.envoyproxy.controlplane.cache.VersionedResource;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
 import io.envoyproxy.envoy.config.core.v3.TypedExtensionConfig;
 import io.envoyproxy.envoy.config.endpoint.v3.ClusterLoadAssignment;
+import io.envoyproxy.envoy.config.listener.v3.Filter;
 import io.envoyproxy.envoy.config.listener.v3.Listener;
 import io.envoyproxy.envoy.config.route.v3.RouteConfiguration;
 import io.envoyproxy.envoy.extensions.transport_sockets.tls.v3.Secret;
@@ -32,6 +35,8 @@ public class SnapshotTest {
   private static final String ROUTE_NAME = "route0";
   private static final String SECRET_NAME = "secret0";
   private static final String EXTENSION_CONFIG_NAME = "extensionConfig0";
+  private static final String FILTER_TYPE_URL = "type.googleapis.com/envoy.config.listener.v3.Filter";
+  private static final String STRING_TYPE_URL = "type.googleapis.com/google.protobuf.StringValue";
 
   private static final int ENDPOINT_PORT = ThreadLocalRandom.current().nextInt(10000, 20000);
   private static final int LISTENER_PORT = ThreadLocalRandom.current().nextInt(20000, 30000);
@@ -169,6 +174,63 @@ public class SnapshotTest {
         .containsEntry(EXTENSION_CONFIG_NAME, EXTENSION_CONFIG)
         .hasSize(1);
     assertThat(snapshot.extensionConfigs().version()).isEqualTo(extensionConfigsVersion);
+  }
+
+  @Test
+  public void customResourcesAreScopedByTypeAndVersion() throws SnapshotConsistencyException {
+    final Snapshot original = Snapshot.create(
+        ImmutableList.of(CLUSTER), ImmutableList.of(ENDPOINT), ImmutableList.of(),
+        ImmutableList.of(), ImmutableList.of(), "v1");
+    final Filter filter = Filter.newBuilder().setName(CLUSTER_NAME).build();
+    final StringValue value = StringValue.of("payload");
+    final Snapshot snapshot = original
+        .withCustomResources(FILTER_TYPE_URL, ImmutableList.of(filter), "f1")
+        .withCustomResources(STRING_TYPE_URL, ImmutableMap.of(CLUSTER_NAME, value), "s1");
+    final Snapshot removed = snapshot.withCustomResources(STRING_TYPE_URL, ImmutableMap.of(), "s2");
+
+    snapshot.ensureConsistent();
+    assertThat(original.resources(FILTER_TYPE_URL)).isEmpty();
+    assertThat(snapshot.resources(STRING_TYPE_URL))
+        .containsEntry(CLUSTER_NAME, VersionedResource.createWithContentHash(value));
+    assertThat(snapshot.version(STRING_TYPE_URL)).isEqualTo("s1");
+    assertThat(removed.resources(STRING_TYPE_URL)).isEmpty();
+    assertThat(removed.version(STRING_TYPE_URL)).isEqualTo("s2");
+    assertThat(removed.resources(FILTER_TYPE_URL))
+        .containsEntry(CLUSTER_NAME, VersionedResource.createWithContentHash(filter));
+    assertThat(removed.version(FILTER_TYPE_URL)).isEqualTo("f1");
+    assertThat(removed.resources(CLUSTER_TYPE_URL)).isEqualTo(original.resources(CLUSTER_TYPE_URL));
+    assertThat(removed.version(CLUSTER_TYPE_URL)).isEqualTo("v1");
+  }
+
+  @Test
+  public void customResourcesRequireUniqueNonemptyNames() {
+    final Snapshot snapshot = Snapshot.createEmpty("v1");
+    final Filter filter = Filter.newBuilder().setName("filter").build();
+    final StringValue value = StringValue.of("payload");
+
+    assertThatThrownBy(() -> snapshot.withCustomResources(STRING_TYPE_URL, ImmutableList.of(value), "v1"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> snapshot.withCustomResources(FILTER_TYPE_URL, ImmutableList.of(filter, filter), "v1"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> snapshot.withCustomResources(STRING_TYPE_URL, ImmutableMap.of("", value), "v1"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> snapshot.withCustomResources(STRING_TYPE_URL, ImmutableMap.of("*", value), "v1"))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> snapshot.withCustomResources(STRING_TYPE_URL, ImmutableMap.of(), ""))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> snapshot.withCustomResources(FILTER_TYPE_URL, ImmutableMap.of("other", filter), "v1"))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  public void customResourcesRequireMatchingCustomTypeUrl() {
+    final Snapshot snapshot = Snapshot.createEmpty("v1");
+    for (String typeUrl : new String[] {null, "", CLUSTER_TYPE_URL, "type.googleapis.com/bad..Name"}) {
+      assertThatThrownBy(() -> snapshot.withCustomResources(typeUrl, ImmutableMap.of(), "v1"))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThatThrownBy(() -> snapshot.withCustomResources(STRING_TYPE_URL, ImmutableList.of(CLUSTER), "v1"))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 
   @Test

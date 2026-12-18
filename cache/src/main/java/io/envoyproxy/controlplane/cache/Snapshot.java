@@ -2,6 +2,7 @@ package io.envoyproxy.controlplane.cache;
 
 import com.google.protobuf.Message;
 import io.envoyproxy.controlplane.cache.Resources.ResourceType;
+import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
@@ -10,7 +11,19 @@ import java.util.stream.StreamSupport;
 
 public abstract class Snapshot {
 
+  /** Returns the version for this type URL. Snapshots may override this to serve custom types. */
+  public String version(String typeUrl, List<String> resourceNames) {
+    ResourceType type = Resources.TYPE_URLS_TO_RESOURCE_TYPE.get(typeUrl);
+    return type == null ? "" : version(type, resourceNames);
+  }
+
   public abstract String version(ResourceType resourceType, List<String> resourceNames);
+
+  /** Returns resources indexed by name for built-in or custom type URLs. */
+  public Map<String, VersionedResource<?>> resources(String typeUrl) {
+    ResourceType type = Resources.TYPE_URLS_TO_RESOURCE_TYPE.get(typeUrl);
+    return type == null ? Collections.emptyMap() : versionedResources(type);
+  }
 
   public abstract Map<String, ? extends Message> resources(ResourceType resourceType);
 

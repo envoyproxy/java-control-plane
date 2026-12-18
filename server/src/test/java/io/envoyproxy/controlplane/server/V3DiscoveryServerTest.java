@@ -8,9 +8,12 @@ import static org.assertj.core.api.Assertions.fail;
 import com.google.common.base.Strings;
 import com.google.common.collect.HashBasedTable;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableTable;
 import com.google.common.collect.Table;
+import com.google.protobuf.Any;
 import com.google.protobuf.Message;
+import com.google.protobuf.StringValue;
 import io.envoyproxy.controlplane.cache.ConfigWatcher;
 import io.envoyproxy.controlplane.cache.DeltaResponse;
 import io.envoyproxy.controlplane.cache.DeltaWatch;
@@ -21,6 +24,8 @@ import io.envoyproxy.controlplane.cache.TestResources;
 import io.envoyproxy.controlplane.cache.Watch;
 import io.envoyproxy.controlplane.cache.WatchCancelledException;
 import io.envoyproxy.controlplane.cache.XdsRequest;
+import io.envoyproxy.controlplane.cache.v3.SimpleCache;
+import io.envoyproxy.controlplane.cache.v3.Snapshot;
 import io.envoyproxy.controlplane.server.exception.RequestException;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
 import io.envoyproxy.envoy.config.core.v3.Node;
@@ -34,8 +39,10 @@ import io.envoyproxy.envoy.service.cluster.v3.ClusterDiscoveryServiceGrpc.Cluste
 import io.envoyproxy.envoy.service.discovery.v3.AggregatedDiscoveryServiceGrpc;
 import io.envoyproxy.envoy.service.discovery.v3.AggregatedDiscoveryServiceGrpc.AggregatedDiscoveryServiceStub;
 import io.envoyproxy.envoy.service.discovery.v3.DeltaDiscoveryRequest;
+import io.envoyproxy.envoy.service.discovery.v3.DeltaDiscoveryResponse;
 import io.envoyproxy.envoy.service.discovery.v3.DiscoveryRequest;
 import io.envoyproxy.envoy.service.discovery.v3.DiscoveryResponse;
+import io.envoyproxy.envoy.service.discovery.v3.Resource;
 import io.envoyproxy.envoy.service.endpoint.v3.EndpointDiscoveryServiceGrpc;
 import io.envoyproxy.envoy.service.endpoint.v3.EndpointDiscoveryServiceGrpc.EndpointDiscoveryServiceStub;
 import io.envoyproxy.envoy.service.extension.v3.ExtensionConfigDiscoveryServiceGrpc;
@@ -52,9 +59,11 @@ import io.grpc.stub.StreamObserver;
 import io.grpc.testing.GrpcServerRule;
 import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedList;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -79,6 +88,7 @@ public class V3DiscoveryServerTest {
   private static final String ROUTE_NAME    = "route0";
   private static final String SECRET_NAME   = "secret0";
   private static final String EXTENSION_CONFIG_NAME = "extensionConfig0";
+  private static final String CUSTOM_TYPE_URL = Any.pack(StringValue.getDefaultInstance()).getTypeUrl();
 
   private static final int ENDPOINT_PORT = Ports.getAvailablePort();
   private static final int LISTENER_PORT = Ports.getAvailablePort();
@@ -104,6 +114,294 @@ public class V3DiscoveryServerTest {
 
   @Rule
   public final GrpcServerRule grpcServer = new GrpcServerRule().directExecutor();
+
+  @Test
+  public void customResourceNamesSurviveAdsAcknowledgements() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    RecordingObserver<DiscoveryResponse> responses = new RecordingObserver<>();
+    StreamObserver<DiscoveryRequest> requests = adsStub(cache).streamAggregatedResources(responses);
+    DiscoveryRequest request = DiscoveryRequest.newBuilder().setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL)
+        .addResourceNames("a").build();
+    requests.onNext(request);
+    requests.onNext(DiscoveryRequest.newBuilder().setNode(NODE).setTypeUrl(Resources.V3.CLUSTER_TYPE_URL).build());
+
+    Snapshot snapshot = Snapshot.create(ImmutableList.of(CLUSTER), ImmutableList.of(ENDPOINT), ImmutableList.of(),
+        ImmutableList.of(), ImmutableList.of(), "c1");
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("other")), "v1"));
+    assertThat(responses.values).extracting(DiscoveryResponse::getTypeUrl)
+        .containsExactly(Resources.V3.CLUSTER_TYPE_URL, CUSTOM_TYPE_URL);
+    DiscoveryResponse first = responses.values.get(1);
+    assertThat(first.getVersionInfo()).isEqualTo("v1");
+    assertThat(first.getResourcesList()).containsExactly(Any.pack(StringValue.of("first")));
+
+    // The message has no name field. An ACK must use its snapshot key to avoid replaying it.
+    requests.onNext(request.toBuilder().setResponseNonce(first.getNonce()).setVersionInfo("v1").build());
+    assertThat(responses.values).hasSize(2);
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("second"), "b", StringValue.of("other")), "v2"));
+    DiscoveryResponse second = responses.values.get(2);
+    assertThat(second.getResourcesList()).containsExactly(Any.pack(StringValue.of("second")));
+
+    // Expanding to a wildcard returns the full state even at the same version.
+    requests.onNext(request.toBuilder().clearResourceNames().addResourceNames("*")
+        .setResponseNonce(second.getNonce()).setVersionInfo("v2").build());
+    assertThat(responses.values).hasSize(4);
+    DiscoveryResponse expanded = responses.values.get(3);
+    assertThat(expanded.getResourcesList()).containsExactlyInAnyOrder(
+        Any.pack(StringValue.of("second")), Any.pack(StringValue.of("other")));
+
+    // Rejecting the expansion must not immediately send the same response again.
+    requests.onNext(request.toBuilder().clearResourceNames().addResourceNames("*")
+        .setResponseNonce(expanded.getNonce()).setVersionInfo("v2")
+        .setErrorDetail(com.google.rpc.Status.newBuilder().setMessage("rejected")).build());
+    assertThat(responses.values).hasSize(4);
+
+    // Narrowing and re-expanding with the same nonce must replay the dropped resource.
+    DiscoveryRequest narrowed = request.toBuilder().setResponseNonce(expanded.getNonce()).setVersionInfo("v2").build();
+    requests.onNext(narrowed);
+    assertThat(responses.values).hasSize(4);
+    requests.onNext(narrowed.toBuilder().addResourceNames("b").build());
+    assertThat(responses.values).hasSize(5);
+    assertThat(responses.values.get(4).getResourcesList()).containsExactlyElementsOf(expanded.getResourcesList());
+
+    // Clearing an explicit subscription unsubscribes from this type.
+    requests.onNext(narrowed.toBuilder().clearResourceNames().setResponseNonce(responses.values.get(4).getNonce())
+        .build());
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("third")), "v3"));
+    assertThat(responses.error).isNull();
+    assertThat(responses.values).hasSize(5);
+    requests.onCompleted();
+  }
+
+  @Test
+  public void customDeltaSubscriptionStaysNamedAfterAck() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    Snapshot snapshot = Snapshot.createEmpty("1");
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("other")), "v1"));
+    RecordingObserver<DeltaDiscoveryResponse> responses = new RecordingObserver<>();
+    StreamObserver<DeltaDiscoveryRequest> requests = adsStub(cache).deltaAggregatedResources(responses);
+    DeltaDiscoveryRequest request = DeltaDiscoveryRequest.newBuilder()
+        .setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build();
+    requests.onNext(request.toBuilder().addResourceNamesSubscribe("a").build());
+
+    DeltaDiscoveryResponse first = responses.values.get(0);
+    assertThat(first.getTypeUrl()).isEqualTo(CUSTOM_TYPE_URL);
+    assertThat(first.getResourcesList()).extracting(Resource::getName).containsExactly("a");
+    assertThat(first.getResources(0).getResource()).isEqualTo(Any.pack(StringValue.of("first")));
+
+    // An explicit resubscription requests a replay even when the client just ACKed the resource.
+    requests.onNext(request.toBuilder().setResponseNonce(first.getNonce()).addResourceNamesSubscribe("a").build());
+    assertThat(responses.values).hasSize(2);
+    DeltaDiscoveryResponse replay = responses.values.get(1);
+    assertThat(replay.getResourcesList()).containsExactlyElementsOf(first.getResourcesList());
+    // A replay requested before the ACK must survive it, too.
+    requests.onNext(request.toBuilder().addResourceNamesSubscribe("a").build());
+    requests.onNext(request.toBuilder().setResponseNonce(replay.getNonce()).build());
+    assertThat(responses.values).hasSize(3);
+    assertThat(responses.values.get(2).getResourcesList()).containsExactlyElementsOf(first.getResourcesList());
+    requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(2).getNonce()).build());
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("b", StringValue.of("changed")), "v2"));
+    assertThat(responses.values).hasSize(4);
+    assertThat(responses.values.get(3).getResourcesList()).isEmpty();
+    assertThat(responses.values.get(3).getRemovedResourcesList()).containsExactly("a");
+    requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(3).getNonce()).build());
+    assertThat(responses.values).hasSize(4);
+    requests.onNext(request.toBuilder().addResourceNamesUnsubscribe("a").build());
+    assertThat(responses.error).isNull();
+    assertThat(cache.clearSnapshot(NODE.getId())).isTrue();
+    requests.onCompleted();
+  }
+
+  @Test
+  public void customDeltaWildcardAddedBeforeAckStillCoversUnsubscribedNames() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    Snapshot snapshot = Snapshot.createEmpty("1");
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("other")), "v1"));
+    RecordingObserver<DeltaDiscoveryResponse> responses = new RecordingObserver<>();
+    StreamObserver<DeltaDiscoveryRequest> requests = adsStub(cache).deltaAggregatedResources(responses);
+    DeltaDiscoveryRequest request = DeltaDiscoveryRequest.newBuilder()
+        .setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build();
+    requests.onNext(request.toBuilder().addResourceNamesSubscribe("a").build());
+    DeltaDiscoveryResponse first = responses.values.get(0);
+    assertThat(first.getResourcesList()).extracting(Resource::getName).containsExactly("a");
+
+    requests.onNext(request.toBuilder().addResourceNamesSubscribe("*").build());
+    assertThat(responses.values).hasSize(1);
+    requests.onNext(request.toBuilder().setResponseNonce(first.getNonce()).build());
+    assertThat(responses.values).hasSize(2);
+    DeltaDiscoveryResponse expanded = responses.values.get(1);
+    assertThat(expanded.getResourcesList()).extracting(Resource::getName).containsExactly("b");
+
+    // Dropping the explicit subscription must confirm that the wildcard still includes a.
+    requests.onNext(request.toBuilder().setResponseNonce(expanded.getNonce()).addResourceNamesUnsubscribe("a").build());
+    assertThat(responses.values).hasSize(3);
+    DeltaDiscoveryResponse confirmed = responses.values.get(2);
+    assertThat(confirmed.getResourcesList()).containsExactlyElementsOf(first.getResourcesList());
+    requests.onNext(request.toBuilder().setResponseNonce(confirmed.getNonce()).build());
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("b", StringValue.of("other")), "v2"));
+    assertThat(responses.values).hasSize(4);
+    assertThat(responses.values.get(3).getRemovedResourcesList()).containsExactly("a");
+    requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(3).getNonce())
+        .addResourceNamesUnsubscribe("*").addResourceNamesSubscribe("b").build());
+    assertThat(responses.values).hasSize(5);
+    // Drop b before acknowledging it, then request it again via the wildcard.
+    requests.onNext(request.toBuilder().addResourceNamesUnsubscribe("b").build());
+    requests.onNext(request.toBuilder().addResourceNamesSubscribe("*").build());
+    requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(4).getNonce()).build());
+    assertThat(responses.values).hasSize(6);
+    assertThat(responses.values.get(5).getResourcesList()).extracting(Resource::getName).containsExactly("b");
+    assertThat(responses.values.get(5).getRemovedResourcesList()).isEmpty();
+    requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(5).getNonce())
+        .addResourceNamesUnsubscribe("*").build());
+    assertThat(responses.error).isNull();
+    assertThat(cache.clearSnapshot(NODE.getId())).isTrue();
+    requests.onCompleted();
+  }
+
+  @Test
+  public void customDeltaNackStillProcessesNewSubscriptions() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    cache.setSnapshot(NODE.getId(), Snapshot.createEmpty("1").withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("other")), "v1"));
+    RecordingObserver<DeltaDiscoveryResponse> responses = new RecordingObserver<>();
+    StreamObserver<DeltaDiscoveryRequest> requests = adsStub(cache).deltaAggregatedResources(responses);
+    DeltaDiscoveryRequest request = DeltaDiscoveryRequest.newBuilder()
+        .setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build();
+    requests.onNext(request.toBuilder().addResourceNamesSubscribe("a").build());
+    DeltaDiscoveryRequest.Builder nack = request.toBuilder()
+        .setErrorDetail(com.google.rpc.Status.newBuilder().setMessage("rejected"));
+    requests.onNext(nack.clone().setResponseNonce(responses.values.get(0).getNonce())
+        .addResourceNamesSubscribe("b").build());
+    assertThat(responses.values).hasSize(2);
+    assertThat(responses.values.get(1).getResourcesList()).extracting(Resource::getName).containsExactly("b");
+    requests.onNext(nack.setResponseNonce(responses.values.get(1).getNonce()).build());
+    assertThat(responses.values).hasSize(2);
+    assertThat(responses.error).isNull();
+    requests.onCompleted();
+  }
+
+  @Test
+  public void customDeltaNackRetriesTheEntireRejectedBatchOnTheNextVersion() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    Snapshot snapshot = Snapshot.createEmpty("1");
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("bad")), "v1"));
+    RecordingObserver<DeltaDiscoveryResponse> responses = new RecordingObserver<>();
+    StreamObserver<DeltaDiscoveryRequest> requests = adsStub(cache).deltaAggregatedResources(responses);
+    DeltaDiscoveryRequest request = DeltaDiscoveryRequest.newBuilder()
+        .setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build();
+    requests.onNext(request);
+    requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(0).getNonce())
+        .setErrorDetail(com.google.rpc.Status.newBuilder().setMessage("rejected")).build());
+    assertThat(responses.values).hasSize(1);
+    cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+        ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("fixed")), "v2"));
+    assertThat(responses.values).hasSize(2);
+    assertThat(responses.values.get(1).getResourcesList()).extracting(Resource::getName)
+        .containsExactlyInAnyOrder("a", "b");
+    assertThat(responses.error).isNull();
+    requests.onCompleted();
+  }
+
+  @Test
+  public void customDeltaReconnectRemovesRetainedResourcesWhenTypeIsAbsent() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    cache.setSnapshot(NODE.getId(), Snapshot.createEmpty("1"));
+    RecordingObserver<DeltaDiscoveryResponse> responses = new RecordingObserver<>();
+    StreamObserver<DeltaDiscoveryRequest> requests = adsStub(cache).deltaAggregatedResources(responses);
+    requests.onNext(DeltaDiscoveryRequest.newBuilder().setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL)
+        .addResourceNamesSubscribe("a").putInitialResourceVersions("a", "retained").build());
+    assertThat(responses.error).isNull();
+    assertThat(responses.values).hasSize(1);
+    assertThat(responses.values.get(0).getResourcesList()).isEmpty();
+    assertThat(responses.values.get(0).getRemovedResourcesList()).containsExactly("a");
+    requests.onCompleted();
+  }
+
+  @Test
+  public void customDeltaWildcardCanBeReplacedByNamedSubscription() {
+    SimpleCache<String> cache = new SimpleCache<>(Node::getId);
+    AggregatedDiscoveryServiceStub stub = adsStub(cache);
+    Snapshot snapshot = Snapshot.createEmpty("1");
+    DeltaDiscoveryRequest request = DeltaDiscoveryRequest.newBuilder()
+        .setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build();
+    for (DeltaDiscoveryRequest initial : ImmutableList.of(request,
+        request.toBuilder().addResourceNamesSubscribe("*").build())) {
+      cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+          ImmutableMap.of("a", StringValue.of("first"), "b", StringValue.of("other")), "v1"));
+      RecordingObserver<DeltaDiscoveryResponse> responses = new RecordingObserver<>();
+      StreamObserver<DeltaDiscoveryRequest> requests = stub.deltaAggregatedResources(responses);
+      requests.onNext(initial);
+      DeltaDiscoveryResponse first = responses.values.get(0);
+      assertThat(first.getResourcesList()).extracting(Resource::getName).containsExactlyInAnyOrder("a", "b");
+
+      requests.onNext(request.toBuilder().setResponseNonce(first.getNonce())
+          .addResourceNamesUnsubscribe("*").addResourceNamesSubscribe("c").build());
+      assertThat(responses.values.get(1).getRemovedResourcesList()).containsExactly("c");
+      requests.onNext(request.toBuilder().setResponseNonce(responses.values.get(1).getNonce()).build());
+      assertThat(responses.values).hasSize(2);
+      cache.setSnapshot(NODE.getId(), snapshot.withCustomResources(CUSTOM_TYPE_URL,
+          ImmutableMap.of("a", StringValue.of("changed"), "c", StringValue.of("new")), "v2"));
+      assertThat(responses.error).isNull();
+      assertThat(responses.values).hasSize(3);
+      DeltaDiscoveryResponse second = responses.values.get(2);
+      assertThat(second.getResourcesList()).extracting(Resource::getName).containsExactly("c");
+      assertThat(second.getRemovedResourcesList()).isEmpty();
+
+      // Expanding the subscription must deliver newly visible resources at the same version.
+      requests.onNext(request.toBuilder().setResponseNonce(second.getNonce())
+          .addResourceNamesSubscribe("*").build());
+      assertThat(responses.error).isNull();
+      assertThat(responses.values).hasSize(4);
+      assertThat(responses.values.get(3).getResourcesList()).extracting(Resource::getName).containsExactly("a");
+      assertThat(responses.values.get(3).getRemovedResourcesList()).isEmpty();
+      requests.onCompleted();
+    }
+  }
+
+  @Test
+  public void dedicatedServicesRejectCustomTypes() {
+    V3DiscoveryServer server = new V3DiscoveryServer(new SimpleCache<>(Node::getId));
+    grpcServer.getServiceRegistry().addService(server.getClusterDiscoveryServiceImpl());
+    ClusterDiscoveryServiceStub stub = ClusterDiscoveryServiceGrpc.newStub(grpcServer.getChannel());
+    RecordingObserver<DiscoveryResponse> sotw = new RecordingObserver<>();
+    stub.streamClusters(sotw).onNext(DiscoveryRequest.newBuilder().setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build());
+    assertThat(Status.fromThrowable(sotw.error).getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+
+    RecordingObserver<DeltaDiscoveryResponse> delta = new RecordingObserver<>();
+    stub.deltaClusters(delta).onNext(DeltaDiscoveryRequest.newBuilder()
+        .setNode(NODE).setTypeUrl(CUSTOM_TYPE_URL).build());
+    assertThat(Status.fromThrowable(delta.error).getCode()).isEqualTo(Status.Code.INVALID_ARGUMENT);
+  }
+
+  private AggregatedDiscoveryServiceStub adsStub(SimpleCache<String> cache) {
+    grpcServer.getServiceRegistry().addService(new V3DiscoveryServer(cache).getAggregatedDiscoveryServiceImpl());
+    return AggregatedDiscoveryServiceGrpc.newStub(grpcServer.getChannel());
+  }
+
+  private static final class RecordingObserver<T> implements StreamObserver<T> {
+    private final List<T> values = new ArrayList<>();
+    private Throwable error;
+
+    @Override
+    public void onNext(T value) {
+      values.add(value);
+    }
+
+    @Override
+    public void onError(Throwable t) {
+      error = t;
+    }
+
+    @Override
+    public void onCompleted() {}
+  }
 
   @Test
   public void testAggregatedHandler() throws InterruptedException {

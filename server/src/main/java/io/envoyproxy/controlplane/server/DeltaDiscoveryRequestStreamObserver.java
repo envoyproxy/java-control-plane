@@ -57,6 +57,11 @@ public abstract class DeltaDiscoveryRequestStreamObserver<V, X, Y> implements St
   public void onNext(V rawRequest) {
     DeltaXdsRequest request = discoveryServer.wrapDeltaXdsRequest(rawRequest);
     String requestTypeUrl = request.getTypeUrl().isEmpty() ? defaultTypeUrl : request.getTypeUrl();
+    boolean custom = !Resources.TYPE_URLS_TO_RESOURCE_TYPE.containsKey(requestTypeUrl);
+    if (custom && (!ads() || !Resources.isV3TypeUrl(requestTypeUrl))) {
+      onError(Status.INVALID_ARGUMENT.withDescription("Invalid type URL for this stream").asRuntimeException());
+      return;
+    }
 
     if (LOGGER.isDebugEnabled()) {
       LOGGER.debug("[{}] request {}[{}] with nonce {} from versions {}",
@@ -87,21 +92,27 @@ public abstract class DeltaDiscoveryRequestStreamObserver<V, X, Y> implements St
           requestTypeUrl, request.getInitialResourceVersionsMap(), Collections.emptyList());
     }
 
-    // always update subscriptions
-    updateSubscriptions(requestTypeUrl,
-        request.getResourceNamesSubscribeList(),
-        request.getResourceNamesUnsubscribeList());
+    if (!custom) {
+      updateSubscriptions(requestTypeUrl,
+          request.getResourceNamesSubscribeList(),
+          request.getResourceNamesUnsubscribeList());
+    }
 
     if (!request.getResponseNonce().isEmpty()) {
       // envoy is replying to a response we sent, get and clear respective response
       LatestDeltaDiscoveryResponse response = clearResponse(requestTypeUrl, request.getResponseNonce());
-      if (!request.hasErrorDetail()) {
-        // if envoy has acked, update tracked resources
-        // from the corresponding response
+      if (response != null && !request.hasErrorDetail()) {
         updateTrackedResources(requestTypeUrl,
             response.resourceVersions(),
             response.removedResources());
       }
+    }
+
+    // Apply custom subscription changes last so an ACK cannot undo a simultaneous resubscription.
+    if (custom) {
+      updateSubscriptions(requestTypeUrl,
+          request.getResourceNamesSubscribeList(),
+          request.getResourceNamesUnsubscribeList());
     }
 
     // if nonce is empty, envoy is only requesting new resources or this is a new connection,
@@ -109,6 +120,11 @@ public abstract class DeltaDiscoveryRequestStreamObserver<V, X, Y> implements St
     // but we should only create watches when there's no pending ack
     // this tries to ensure we don't have two outstanding responses
     if (responseCount(requestTypeUrl) == 0) {
+      if (custom && !isWildcard(requestTypeUrl) && pendingResources(requestTypeUrl).isEmpty()
+          && resourceVersions(requestTypeUrl).isEmpty()) {
+        computeWatch(requestTypeUrl, () -> null);
+        return;
+      }
       computeWatch(requestTypeUrl, () -> discoveryServer.configWatcher.createDeltaWatch(
           request,
           version,

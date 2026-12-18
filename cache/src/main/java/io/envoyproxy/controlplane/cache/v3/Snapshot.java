@@ -1,5 +1,6 @@
 package io.envoyproxy.controlplane.cache.v3;
 
+import static com.google.common.base.Preconditions.checkArgument;
 import static io.envoyproxy.controlplane.cache.Resources.TYPE_URLS_TO_RESOURCE_TYPE;
 
 import com.google.auto.value.AutoValue;
@@ -26,8 +27,21 @@ import java.util.Set;
  * {@code Snapshot} is a data class that contains an internally consistent snapshot of v3 xDS resources. Snapshots
  * should have distinct versions per node group.
  */
-@AutoValue
 public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot {
+
+  // Keep the new property off the abstract API implemented by existing Snapshot subclasses.
+  @AutoValue
+  abstract static class Value extends Snapshot {
+    @Override
+    abstract Map<String, CustomResources> customResources();
+  }
+
+  @AutoValue
+  abstract static class CustomResources {
+    abstract Map<String, VersionedResource<?>> resources();
+
+    abstract String version();
+  }
 
   /**
    * Returns a new {@link io.envoyproxy.controlplane.cache.v3.Snapshot} instance that is versioned uniformly across all
@@ -71,7 +85,7 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
       Iterable<TypedExtensionConfig> extensionConfigs,
       String version) {
 
-    return new AutoValue_Snapshot(
+    return new AutoValue_Snapshot_Value(
         SnapshotResources
             .create(generateSnapshotResourceIterable(clusters), version),
         SnapshotResources
@@ -83,7 +97,8 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
         SnapshotResources
             .create(generateSnapshotResourceIterable(secrets), version),
         SnapshotResources
-            .create(generateSnapshotResourceIterable(extensionConfigs), version));
+            .create(generateSnapshotResourceIterable(extensionConfigs), version),
+        ImmutableMap.of());
   }
 
   /**
@@ -147,7 +162,7 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
       String extensionConfigsVersion) {
 
     // TODO(snowp): add a builder alternative
-    return new AutoValue_Snapshot(
+    return new AutoValue_Snapshot_Value(
         SnapshotResources.create(generateSnapshotResourceIterable(clusters),
             clustersVersion),
         SnapshotResources.create(generateSnapshotResourceIterable(endpoints),
@@ -159,7 +174,8 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
         SnapshotResources.create(generateSnapshotResourceIterable(secrets),
             secretsVersion),
         SnapshotResources.create(generateSnapshotResourceIterable(extensionConfigs),
-            extensionConfigsVersion));
+            extensionConfigsVersion),
+        ImmutableMap.of());
   }
 
   /**
@@ -209,13 +225,14 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
       final Iterable<Secret> secrets,
       final Iterable<TypedExtensionConfig> extensionConfigs) {
 
-    return new AutoValue_Snapshot(
+    return new AutoValue_Snapshot_Value(
         SnapshotResources.createWithContentHash(clusters),
         SnapshotResources.createWithContentHash(endpoints),
         SnapshotResources.createWithContentHash(listeners),
         SnapshotResources.createWithContentHash(routes),
         SnapshotResources.createWithContentHash(secrets),
-        SnapshotResources.createWithContentHash(extensionConfigs));
+        SnapshotResources.createWithContentHash(extensionConfigs),
+        ImmutableMap.of());
   }
 
   /**
@@ -226,6 +243,57 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
   public static Snapshot createEmpty(String version) {
     return create(Collections.emptySet(), Collections.emptySet(),
             Collections.emptySet(), Collections.emptySet(), Collections.emptySet(), version);
+  }
+
+  /**
+   * Returns a new snapshot replacing all resources of this custom type. Each message must have
+   * a unique, nonempty string field named {@code name}. For other messages, use the map overload.
+   *
+   * @param typeUrl the canonical protobuf type URL, e.g. {@code type.googleapis.com/example.Policy}
+   * @param resources the complete collection of resources for this type
+   * @param version the new nonempty collection version
+   */
+  public Snapshot withCustomResources(String typeUrl, Iterable<? extends Message> resources, String version) {
+    ImmutableMap.Builder<String, Message> named = ImmutableMap.builder();
+    for (Message resource : resources) {
+      String name = Resources.getResourceName(resource);
+      checkArgument(!name.isEmpty(), "Resource of type %s needs an explicit name. Use the map overload.", typeUrl);
+      named.put(name, resource);
+    }
+    return withCustomResources(typeUrl, named.buildOrThrow(), version);
+  }
+
+  /**
+   * Returns a new snapshot replacing all resources of this custom type, indexed by explicit name.
+   * Delta sends the name in each resource envelope and derives the version from message contents.
+   * SotW clients must identify resources from their payload. An empty map clears the type.
+   *
+   * @param typeUrl the canonical protobuf type URL, e.g. {@code type.googleapis.com/example.Policy}
+   * @param resources messages keyed by nonempty names matching any name in the message
+   * @param version the new nonempty collection version
+   */
+  public Snapshot withCustomResources(String typeUrl, Map<String, ? extends Message> resources, String version) {
+    checkArgument(Resources.isV3TypeUrl(typeUrl) && !TYPE_URLS_TO_RESOURCE_TYPE.containsKey(typeUrl),
+        "Expected a custom xDS type URL, got %s", typeUrl);
+    checkArgument(!Strings.isNullOrEmpty(version), "Empty version for %s", typeUrl);
+    String typeName = typeUrl.substring(typeUrl.indexOf('/') + 1);
+    ImmutableMap.Builder<String, VersionedResource<?>> versioned = ImmutableMap.builder();
+    resources.forEach((name, message) -> {
+      checkArgument(!Strings.isNullOrEmpty(name) && !name.equals("*"), "Invalid resource name for %s", typeUrl);
+      checkArgument(typeName.equals(message.getDescriptorForType().getFullName()),
+          "Resource %s does not match type URL %s", name, typeUrl);
+      String messageName = Resources.getResourceName(message);
+      checkArgument(messageName.isEmpty() || messageName.equals(name),
+          "Resource name %s does not match key %s", messageName, name);
+      versioned.put(name, VersionedResource.createWithContentHash(message));
+    });
+
+    Map<String, CustomResources> updated = ImmutableMap.<String, CustomResources>builder()
+        .putAll(customResources())
+        .put(typeUrl, new AutoValue_Snapshot_CustomResources(versioned.buildOrThrow(), version))
+        .buildKeepingLast();
+    return new AutoValue_Snapshot_Value(clusters(), endpoints(), listeners(), routes(), secrets(),
+        extensionConfigs(), updated);
   }
 
   /**
@@ -258,6 +326,10 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
    */
   public abstract SnapshotResources<TypedExtensionConfig> extensionConfigs();
 
+  Map<String, CustomResources> customResources() {
+    return ImmutableMap.of();
+  }
+
   /**
    * Asserts that all dependent resources are included in the snapshot. All EDS resources are listed by name in CDS
    * resources, and all RDS resources are listed by name in LDS resources.
@@ -286,17 +358,10 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
    *
    * @param typeUrl the type URL of the requested resource type
    */
+  @Override
   public Map<String, VersionedResource<?>> resources(String typeUrl) {
-    if (Strings.isNullOrEmpty(typeUrl)) {
-      return ImmutableMap.of();
-    }
-
-    ResourceType resourceType = TYPE_URLS_TO_RESOURCE_TYPE.get(typeUrl);
-    if (resourceType == null) {
-      return ImmutableMap.of();
-    }
-
-    return versionedResources(resourceType);
+    CustomResources custom = customResources().get(typeUrl);
+    return custom == null ? super.resources(typeUrl) : custom.resources();
   }
 
   /**
@@ -362,16 +427,10 @@ public abstract class Snapshot extends io.envoyproxy.controlplane.cache.Snapshot
    * @param typeUrl       the type URL of the requested resource type
    * @param resourceNames list of requested resource names, used to calculate a version for the given resources
    */
+  @Override
   public String version(String typeUrl, List<String> resourceNames) {
-    if (Strings.isNullOrEmpty(typeUrl)) {
-      return "";
-    }
-
-    ResourceType resourceType = TYPE_URLS_TO_RESOURCE_TYPE.get(typeUrl);
-    if (resourceType == null) {
-      return "";
-    }
-    return version(resourceType, resourceNames);
+    CustomResources custom = customResources().get(typeUrl);
+    return custom == null ? super.version(typeUrl, resourceNames) : custom.version();
   }
 
   public String version(ResourceType resourceType) {

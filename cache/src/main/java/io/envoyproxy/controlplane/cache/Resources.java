@@ -14,6 +14,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.protobuf.Any;
+import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.InvalidProtocolBufferException;
 import com.google.protobuf.Message;
 import io.envoyproxy.envoy.config.cluster.v3.Cluster;
@@ -30,6 +31,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -53,6 +55,9 @@ public class Resources {
   }
 
   private static final Logger LOGGER = LoggerFactory.getLogger(Resources.class);
+
+  private static final Pattern TYPE_URL = Pattern.compile(
+      "type\\.googleapis\\.com/[a-zA-Z_][a-zA-Z_0-9]*(?:\\.[a-zA-Z_][a-zA-Z_0-9]*)*+");
 
   static final String FILTER_ENVOY_ROUTER = "envoy.filters.http.router";
   static final String FILTER_HTTP_CONNECTION_MANAGER = "envoy.http_connection_manager";
@@ -135,6 +140,10 @@ public class Resources {
       return ((TypedExtensionConfig) resource).getName();
     }
 
+    FieldDescriptor name = resource.getDescriptorForType().findFieldByName("name");
+    if (name != null && !name.isRepeated() && name.getType() == FieldDescriptor.Type.STRING) {
+      return (String) resource.getField(name);
+    }
     return "";
   }
 
@@ -223,9 +232,15 @@ public class Resources {
     return refs.build();
   }
 
+  /** Returns whether this is a canonical protobuf type URL supported by the v3 transport. */
+  public static boolean isV3TypeUrl(String typeUrl) {
+    return typeUrl != null && (TYPE_URLS_TO_RESOURCE_TYPE.containsKey(typeUrl)
+        || (!typeUrl.startsWith("type.googleapis.com/envoy.api.v2.") && TYPE_URL.matcher(typeUrl).matches()));
+  }
+
   /** Returns the supported API version for a given type URL. */
   public static ApiVersion getResourceApiVersion(String typeUrl) {
-    if (Resources.V3.TYPE_URLS.contains(typeUrl)) {
+    if (isV3TypeUrl(typeUrl)) {
       return V3;
     }
 

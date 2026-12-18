@@ -8,11 +8,13 @@ import java.util.Set;
  */
 @AutoValue
 public abstract class LatestDiscoveryResponse {
-  static LatestDiscoveryResponse create(String nonce, Set<String> resourceNames) {
-    return new AutoValue_LatestDiscoveryResponse(nonce, resourceNames);
+  static LatestDiscoveryResponse create(String nonce, String version, Set<String> resourceNames) {
+    return new AutoValue_LatestDiscoveryResponse(nonce, version, resourceNames);
   }
 
   abstract String nonce();
+
+  abstract String version();
 
   abstract Set<String> resourceNames();
 }

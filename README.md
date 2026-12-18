@@ -28,6 +28,29 @@ mvn clean package
 More thorough usage examples are still TODO, but there is a basic test implementation in
 [TestMain](server/src/test/java/io/envoyproxy/controlplane/server/TestMain.java).
 
+### Custom resources over ADS
+
+A v3 snapshot can serve custom protobuf messages alongside built-in resources over both
+state-of-the-world (SotW) and Delta ADS. Use the canonical type URL for each message type.
+
+```java
+Policy policy = Policy.newBuilder().setName("default").build();
+Snapshot snapshot = Snapshot.create(clusters, endpoints, listeners, routes, secrets, "v1")
+    .withCustomResources("type.googleapis.com/example.Policy", Collections.singletonList(policy), "p1")
+    .withCustomResources("type.googleapis.com/example.Settings", Collections.singletonMap("global", settings), "s1");
+cache.setSnapshot(group, snapshot);
+```
+
+The iterable overload reads a unique, nonempty string field named `name`. Use the map overload
+to give messages without this field an explicit name. Delta sends that key in each resource
+envelope. SotW sends the protobuf itself in an `Any`, so clients must be able to identify
+each resource from its payload.
+
+Each call returns a new snapshot and replaces only the specified type. Change its version when
+adding, updating or removing resources. Pass an empty collection with a new version to clear the
+type. Delta uses a content hash for each resource. The cache processes custom watches after
+built-in watches, and `ensureConsistent()` checks only built-in dependencies.
+
 ### Envoy API
 There is automation built into this repo to keep the Envoy API (i.e. protobuf files)
 up to date with the latest available Envoy release.

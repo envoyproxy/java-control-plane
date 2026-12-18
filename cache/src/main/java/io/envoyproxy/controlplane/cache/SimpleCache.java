@@ -8,6 +8,7 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Sets;
 import com.google.protobuf.Message;
+import io.envoyproxy.controlplane.cache.CacheStatusInfoAggregator.CustomStatus;
 import io.envoyproxy.controlplane.cache.Resources.ResourceType;
 import io.envoyproxy.envoy.config.endpoint.v3.ClusterLoadAssignment;
 import java.util.Collection;
@@ -25,7 +26,6 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javax.annotation.concurrent.GuardedBy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -111,7 +111,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
       boolean hasClusterChanged,
       boolean allowDefaultEmptyEdsUpdate) {
     ResourceType requestResourceType = request.getResourceType();
-    Preconditions.checkNotNull(requestResourceType, "unsupported type URL %s",
+    Preconditions.checkArgument(Resources.isV3TypeUrl(request.getTypeUrl()), "unsupported type URL %s",
         request.getTypeUrl());
     T group;
 
@@ -121,17 +121,19 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
     // doesn't conflict
     readLock.lock();
     try {
-      CacheStatusInfo<T> status = statuses.getOrAddStatusInfo(group, requestResourceType);
+      CacheStatusInfo<T> status = requestResourceType == null
+          ? statuses.getOrAddCustomStatus(group).sotw : statuses.getOrAddStatusInfo(group, requestResourceType);
       status.setLastWatchRequestTime(System.currentTimeMillis());
 
       U snapshot = snapshots.get(group);
-      String version = snapshot == null ? "" : snapshot.version(requestResourceType,
+      String version = snapshot == null ? "" : snapshot.version(request.getTypeUrl(),
           request.getResourceNamesList());
 
       Watch watch = new Watch(ads, allowDefaultEmptyEdsUpdate, request, responseConsumer);
 
       if (snapshot != null) {
-        Set<String> requestedResources = ImmutableSet.copyOf(request.getResourceNamesList());
+        Set<String> requestedResources = requestResourceType == null && request.getResourceNamesList().contains("*")
+            ? snapshot.resources(request.getTypeUrl()).keySet() : ImmutableSet.copyOf(request.getResourceNamesList());
 
         // If the request is asking for resources we haven't sent to the proxy yet, see if we have additional resources.
         if (!knownResourceNames.equals(requestedResources)) {
@@ -139,7 +141,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
 
           // If any of the newly requested resources are in the snapshot respond immediately. If not we'll fall back to
           // version comparisons.
-          if (snapshot.resources(requestResourceType)
+          if (snapshot.resources(request.getTypeUrl())
               .keySet()
               .stream()
               .anyMatch(newResourceHints::contains)) {
@@ -148,7 +150,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
             return watch;
           }
         } else if (hasClusterChanged
-            && (requestResourceType.equals(ResourceType.ENDPOINT))) {
+            && (requestResourceType == ResourceType.ENDPOINT)) {
           respond(watch, snapshot, group);
 
           return watch;
@@ -156,7 +158,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
       }
 
       // If the requested version is up-to-date or missing a response, leave an open watch.
-      if (snapshot == null || request.getVersionInfo().equals(version)) {
+      if (snapshot == null || request.watchVersion().equals(version)) {
         openWatch(status, watch, request.getTypeUrl(), request.getResourceNamesList(), group, request.getVersionInfo());
         return watch;
       }
@@ -188,7 +190,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
       boolean hasClusterChanged) {
 
     ResourceType requestResourceType = request.getResourceType();
-    Preconditions.checkNotNull(requestResourceType, "unsupported type URL %s",
+    Preconditions.checkArgument(Resources.isV3TypeUrl(request.getTypeUrl()), "unsupported type URL %s",
         request.getTypeUrl());
     T group;
     group = groups.hash(request.v3Request().getNode());
@@ -197,11 +199,12 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
     // doesn't conflict
     readLock.lock();
     try {
-      DeltaCacheStatusInfo<T> status = statuses.getOrAddDeltaStatusInfo(group, requestResourceType);
+      DeltaCacheStatusInfo<T> status = requestResourceType == null
+          ? statuses.getOrAddCustomStatus(group).delta : statuses.getOrAddDeltaStatusInfo(group, requestResourceType);
       status.setLastWatchRequestTime(System.currentTimeMillis());
 
       U snapshot = snapshots.get(group);
-      String version = snapshot == null ? "" : snapshot.version(requestResourceType, Collections.emptyList());
+      String version = snapshot == null ? "" : snapshot.version(request.getTypeUrl(), Collections.emptyList());
 
       DeltaWatch watch = new DeltaWatch(request,
           ImmutableMap.copyOf(resourceVersions),
@@ -217,13 +220,13 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
         return watch;
       }
 
-      // If the requested version is up-to-date or missing a response, leave an open watch.
-      if (version.equals(requesterVersion)) {
+      // Custom subscriptions may have changed while a response was awaiting an ACK.
+      if (requestResourceType != null && version.equals(requesterVersion)) {
         // If the request is not wildcard, we have pending resources and we have them, we should respond immediately.
         if (!isWildcard && watch.pendingResources().size() != 0) {
           // If any of the pending resources are in the snapshot respond immediately. If not we'll fall back to
           // version comparisons.
-          Map<String, VersionedResource<?>> resources = snapshot.versionedResources(request.getResourceType());
+          Map<String, VersionedResource<?>> resources = snapshot.resources(request.getTypeUrl());
           Map<String, VersionedResource<?>> requestedResources = watch.pendingResources()
               .stream()
               .filter(resources::containsKey)
@@ -236,7 +239,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
           if (responseState.isFinished()) {
             return watch;
           }
-        } else if (hasClusterChanged && requestResourceType.equals(ResourceType.ENDPOINT)) {
+        } else if (hasClusterChanged && requestResourceType == ResourceType.ENDPOINT) {
           ResponseState responseState = respondDelta(request, watch, snapshot, version, group);
           if (responseState.isFinished()) {
             return watch;
@@ -248,7 +251,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
         return watch;
       }
 
-      // Otherwise, version is different, the watch may be responded immediately
+      // Compare the client's retained versions with the current snapshot.
       ResponseState responseState = respondDelta(request, watch, snapshot, version, group);
       if (responseState.isFinished()) {
         return watch;
@@ -310,6 +313,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
     // we take a writeLock to prevent watches from being created while we update the snapshot
     Map<ResourceType, CacheStatusInfo<T>> status;
     Map<ResourceType, DeltaCacheStatusInfo<T>> deltaStatus;
+    CustomStatus<T> customStatus;
     U previousSnapshot;
     writeLock.lock();
     try {
@@ -317,17 +321,28 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
       previousSnapshot = snapshots.put(group, snapshot);
       status = statuses.getStatus(group);
       deltaStatus = statuses.getDeltaStatus(group);
+      customStatus = statuses.getCustomStatus(group);
     } finally {
       writeLock.unlock();
     }
 
-    if (status.isEmpty() && deltaStatus.isEmpty()) {
+    if (status.isEmpty() && deltaStatus.isEmpty() && customStatus == null) {
       return;
     }
 
     // Responses should be in specific order and typeUrls has a list of resources in the right
     // order.
     respondWithSpecificOrder(group, previousSnapshot, snapshot, status, deltaStatus);
+
+    // Custom types have no built-in dependencies. Match each watch by its full type URL.
+    if (customStatus != null) {
+      respondToWatches(group, snapshot, customStatus.sotw);
+      customStatus.delta.watchesRemoveIf((id, watch) -> {
+        DeltaXdsRequest request = watch.request();
+        String version = snapshot.version(request.getTypeUrl(), Collections.emptyList());
+        return respondDelta(request, watch, snapshot, version, group).isFinished();
+      });
+    }
   }
 
   /**
@@ -338,17 +353,8 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
     readLock.lock();
 
     try {
-      Map<ResourceType, CacheStatusInfo<T>> statusMap = statuses.getStatus(group);
-      Map<ResourceType, DeltaCacheStatusInfo<T>> deltaStatusMap = statuses.getDeltaStatus(group);
-
-      if (statusMap.isEmpty() && deltaStatusMap.isEmpty()) {
-        return null;
-      }
-
-      List<StatusInfo<T>> collection = Stream.concat(statusMap.values().stream(),
-          deltaStatusMap.values().stream()).collect(Collectors.toList());
-
-      return new GroupCacheStatusInfo<>(collection);
+      List<StatusInfo<T>> collection = statuses.allStatuses(group).collect(Collectors.toList());
+      return collection.isEmpty() ? null : new GroupCacheStatusInfo<>(collection);
     } finally {
       readLock.unlock();
     }
@@ -362,30 +368,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
     for (ResourceType resourceType : RESOURCE_TYPES_IN_ORDER) {
       CacheStatusInfo<T> status = statusMap.get(resourceType);
       if (status != null) {
-        status.watchesRemoveIf((id, watch) -> {
-          if (!watch.request().getResourceType().equals(resourceType)) {
-            return false;
-          }
-          String version = snapshot.version(watch.request().getResourceType(),
-              watch.request().getResourceNamesList());
-
-          if (!watch.request().getVersionInfo().equals(version)) {
-            if (LOGGER.isDebugEnabled()) {
-              LOGGER.debug("responding to open watch {}[{}] with new version {}",
-                  id,
-                  String.join(", ", watch.request().getResourceNamesList()),
-                  version);
-            }
-
-            respond(watch, snapshot, group);
-
-            // Discard the watch. A new watch will be created for future snapshots once envoy ACKs the response.
-            return true;
-          }
-
-          // Do not discard the watch. The request version is the same as the snapshot version, so we wait to respond.
-          return false;
-        });
+        respondToWatches(group, snapshot, status);
       }
 
       DeltaCacheStatusInfo<T> deltaStatus = deltaStatusMap.get(resourceType);
@@ -443,8 +426,33 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
     }
   }
 
+  private void respondToWatches(T group, U snapshot, CacheStatusInfo<T> status) {
+    status.watchesRemoveIf((id, watch) -> {
+      XdsRequest request = watch.request();
+      String version = snapshot.version(request.getTypeUrl(), request.getResourceNamesList());
+      if (request.watchVersion().equals(version)) {
+        return false;
+      }
+      if (LOGGER.isDebugEnabled()) {
+        LOGGER.debug("responding to open watch {}[{}] with new version {}",
+            id, String.join(", ", request.getResourceNamesList()), version);
+      }
+      respond(watch, snapshot, group);
+      return true;
+    });
+  }
+
   private Response createResponse(XdsRequest request, Map<String, VersionedResource<?>> resources,
                                   String version, boolean allowDefaultResource) {
+    if (request.getResourceType() == null) {
+      // Map keys may be the only names available for tracking the client's acknowledged resources.
+      List<String> names = request.getResourceNamesList();
+      Set<String> selected = names.isEmpty() || names.contains("*")
+          ? resources.keySet() : Sets.intersection(ImmutableSet.copyOf(names), resources.keySet());
+      List<Message> messages = selected.stream()
+          .map(name -> resources.get(name).resource()).collect(Collectors.toList());
+      return Response.create(request, messages, version, selected);
+    }
     Collection<? extends Message> filtered = request.getResourceNamesList().isEmpty()
         ? resources.values().stream()
         .map(VersionedResource::resource)
@@ -461,10 +469,11 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
 
   private boolean respond(Watch watch, U snapshot, T group) {
     Map<String, VersionedResource<?>> snapshotResources =
-        snapshot.versionedResources(watch.request().getResourceType());
+        snapshot.resources(watch.request().getTypeUrl());
 
     boolean allowDefaultResource = false;
-    if (!watch.request().getResourceNamesList().isEmpty() && watch.ads()) {
+    if (watch.ads() && watch.request().getResourceType() != null
+        && !watch.request().getResourceNamesList().isEmpty()) {
       Collection<String> missingNames = watch.request().getResourceNamesList().stream()
           .filter(name -> !snapshotResources.containsKey(name))
           .collect(Collectors.toList());
@@ -495,7 +504,7 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
       }
     }
 
-    String version = snapshot.version(watch.request().getResourceType(),
+    String version = snapshot.version(watch.request().getTypeUrl(),
         watch.request().getResourceNamesList());
 
     LOGGER.debug("responding for {} from node {} at version {} with version {}",
@@ -526,6 +535,13 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
   }
 
   private List<String> findRemovedResources(DeltaWatch watch, Map<String, VersionedResource<?>> snapshotResources) {
+    if (watch.request().getResourceType() == null) {
+      // Confirm missing subscriptions once. An acknowledged absence remains tracked for future additions.
+      return Sets.union(watch.trackedResources().keySet(), watch.pendingResources()).stream()
+          .filter(name -> !name.equals("*") && !snapshotResources.containsKey(name))
+          .filter(name -> watch.pendingResources().contains(name) || !watch.trackedResources().get(name).isEmpty())
+          .collect(Collectors.toList());
+    }
     // remove resources for which client has a tracked version but do not exist in snapshot
     return watch.trackedResources().keySet()
         .stream()
@@ -553,15 +569,20 @@ public abstract class SimpleCache<T, U extends Snapshot> implements SnapshotCach
 
 
   private ResponseState respondDelta(DeltaXdsRequest request, DeltaWatch watch, U snapshot, String version, T group) {
-    Map<String, VersionedResource<?>> snapshotResources = snapshot.versionedResources(request.getResourceType());
-    List<String> removedResources = findRemovedResources(watch,
-        snapshotResources);
-    Map<String, VersionedResource<?>> changedResources = findChangedResources(watch, snapshotResources);
-    return respondDelta(watch,
-        changedResources,
-        removedResources,
-        version,
-        group);
+    Map<String, VersionedResource<?>> snapshotResources = snapshot.resources(request.getTypeUrl());
+    if (request.getResourceType() == null && version.equals(watch.version())
+        && (!version.isEmpty() || request.hasErrorDetail()) && !watch.pendingResources().contains("*")) {
+      // At the last attempted version only new subscriptions should be answered. In particular,
+      // don't loop on a NACK or advance the client's accepted versions for rejected resources.
+      Set<String> pending = watch.pendingResources();
+      Map<String, VersionedResource<?>> requested = pending.stream().filter(snapshotResources::containsKey)
+          .collect(Collectors.toMap(Function.identity(), snapshotResources::get));
+      List<String> missing = pending.stream().filter(name -> !snapshotResources.containsKey(name))
+          .collect(Collectors.toList());
+      return respondDelta(watch, requested, missing, version, group);
+    }
+    return respondDelta(watch, findChangedResources(watch, snapshotResources),
+        findRemovedResources(watch, snapshotResources), version, group);
   }
 
   private ResponseState respondDelta(DeltaWatch watch,
